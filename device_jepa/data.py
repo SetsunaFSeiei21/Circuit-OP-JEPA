@@ -9,6 +9,7 @@ labels provided here are analytic demonstrations, not circuit simulation.
 from __future__ import annotations
 
 import copy
+import gzip
 import hashlib
 import json
 import math
@@ -253,12 +254,14 @@ def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 def load_dataset(path: str | Path, *, sampling_config=None) -> dict[str, Any]:
-    """Load JSON, apply a fixed per-circuit cap, and validate selected data.
+    """Load JSON (optionally gzip), apply a cap, and validate selected data.
 
     Canonical JSON still needs to be parsed in full. Raw SQLite import applies
     the same selection before decoding sample and OP payloads instead.
     """
-    with Path(path).open("r", encoding="utf-8") as handle:
+    path = Path(path)
+    opener = gzip.open if path.suffix == '.gz' else open
+    with opener(path, "rt", encoding="utf-8") as handle:
         dataset = json.load(handle, object_pairs_hook=_reject_duplicate_keys)
     from .sampling import apply_dataset_sampling
     dataset = apply_dataset_sampling(dataset, sampling_config)

@@ -1,5 +1,6 @@
 """Explicit data import, immutable experiment splits, and two-stage training."""
 import argparse
+import gzip
 from importlib.resources import files
 import json
 from pathlib import Path
@@ -11,8 +12,14 @@ from .sampling import apply_dataset_sampling, sampling_options
 
 def _write(path, value):
     Path(path).parent.mkdir(parents=True, exist_ok=True)
-    with Path(path).open('w') as stream:
-        json.dump(value, stream, indent=2, allow_nan=False)
+    compressed = Path(path).suffix == '.gz'
+    opener = gzip.open if compressed else open
+    kwargs = dict(encoding='utf-8')
+    if compressed:
+        kwargs['compresslevel'] = 1
+    with opener(path, 'wt', **kwargs) as stream:
+        json.dump(value, stream, indent=None if compressed else 2,
+                  separators=(',', ':') if compressed else None, allow_nan=False)
         stream.write('\n')
 
 

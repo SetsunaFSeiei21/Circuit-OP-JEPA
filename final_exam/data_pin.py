@@ -18,7 +18,7 @@ import torch
 from device_jepa.baselines import _pin_tokens
 from device_jepa.data import canonical_model_name, fit_preprocessor, samples_for_split, verify_manifest
 from device_jepa.resident import ResidentDataset, _graph, require_device
-from experiments.op_transfer.engine import write_json
+from experiments.op_transfer.resume import atomic_json
 
 
 PIN_CONTRACT_VERSION = 1
@@ -210,9 +210,9 @@ class PinDataContext:
             for index, row in enumerate(rows):
                 groups[_topology_prefix_pin(row)].append(index)
             self.groups[split] = dict(groups)
-        write_json(self.output/'cohort_pin.json', {key: selected[key] for key in
+        atomic_json(self.output/'cohort_pin.json', {key: selected[key] for key in
             ('train', 'val', 'test', 'ood', 'labeled_train')})
-        write_json(self.output/'preprocessing_pin.json', self.prep)
+        atomic_json(self.output/'preprocessing_pin.json', self.prep)
 
     def cache(self, split, op=False):
         key = (split, op)

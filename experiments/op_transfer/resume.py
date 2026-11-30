@@ -56,6 +56,11 @@ def atomic_torch_save(path, value):
 
 
 def atomic_json(path, value):
+    # Only joint workers opt into this context; legacy/single-circuit writes
+    # keep their existing JSON format and storage behavior.
+    from final_exam.multi_circuit.artifacts_pin import maybe_write_shared_json_pin
+    if maybe_write_shared_json_pin(path, value):
+        return
     contents = (json.dumps(value, indent=2, ensure_ascii=False, allow_nan=False) + '\n').encode()
     _atomic(path, lambda stream: stream.write(contents))
 

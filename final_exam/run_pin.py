@@ -307,7 +307,7 @@ def _revision():
 
 def run_experiment_pin(data_path, config_path, output, models, seeds, device, *, log_dir=None,
                    manifest_path=None, smoke=False, resume_from=None, joint=False, evaluation_split='test',
-                   preprocessing_path=None):
+                   preprocessing_path=None, compact_stage_checkpoints=False):
     import torch
     from device_jepa.data import load_dataset, build_manifest, verify_manifest, dataset_fingerprint
     from device_jepa.resident import require_device
@@ -447,6 +447,7 @@ def run_experiment_pin(data_path, config_path, output, models, seeds, device, *,
                                      preprocessing=saved_preprocessing)
                 if joint:
                     ctx.evaluation_split = evaluation_split
+                ctx.compact_stage_checkpoints = bool(compact_stage_checkpoints)
                 stage_identity = dict(dataset_fingerprint=fingerprint, manifest=manifest, cohort=ctx.selection)
                 if resume_source:
                     print(f'Resume source: {resume_source}; completed stages will be reused; RAM caches are rebuilt', flush=True)

@@ -494,6 +494,11 @@ def fit_stage(ctx, model, stage_id, epochs, options, seed, objective, *, op=Fals
         torch.save(payload, directory / f'best{artifact_suffix}.pt')
         write_json(directory / f'history{artifact_suffix}.json', history)
         write_json(directory / f'cost{artifact_suffix}.json', cost)
+    # A finalized best checkpoint is authoritative for completed-stage recovery.
+    # Keep last (optimizer/RNG) for interrupted stages, but stop retaining it
+    # after completion in storage-conscious joint campaigns.
+    if recoverable and getattr(ctx, 'compact_stage_checkpoints', False):
+        (directory / f'last{artifact_suffix}.pt').unlink(missing_ok=True)
     return model, cost
 
 

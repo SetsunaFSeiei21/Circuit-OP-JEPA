@@ -114,10 +114,23 @@ python final_exam/multi_circuit/launch_pin.py --init-model lasd_moe_headwise_det
 - 各电路保留自己的 canonical 引脚顺序；不同电路不假定第 k 个 pin 是相同物理器件。MLP 维持 flatten 结构，加显式有效位，补齐到 max_devices。XGBoost 同样补齐、保存并校验每个电路的拓扑 schema，每个性能指标一个共享 booster。
 - 图模型按拓扑组批；不同图的 mask/节点身份保持隔离。设计输入保持原有白名单，OP 真值不会进入 design-only baseline。
 - 常驻数值表放在 **CPU**，当前 batch 才进入 GPU。多电路关闭整套 frozen latent/OP 的 GPU 缓存，冻结的预测器按 batch 运行，避免随样本总量占满显存。
-- CPU 仍需容纳 canonical 对象和数值表；这不是磁盘流式训练。14 个电路全量数据的主存需求需要在实际集群测量，10G 内存不适合默认大规模任务。可先用每电路 20000 或 smoke 检查。XGBoost 展平特征使用磁盘 memmap 中间表，但 DMatrix 构造和训练仍消耗主存。
+- CPU 仍需容纳 canonical 对象和数值表；这不是磁盘流式训练。14 个电路全量数据的主存需求需要在实际集群测量，10G 内存不适合默认大规模任务。可先用每电路 20000 或 smoke 检查。XGBoost 展平特征使用临时 memmap 表，拟合结束或 Python 异常后关闭并清理；可用 `JEPA_XGBOOST_TMPDIR` 指定计算节点本地 scratch。DMatrix 构造和训练仍消耗主存。
 - 数据 fingerprint 改为按样本流式哈希，**摘要与旧实现一致**；JSON 导出改为流式写，减少超大临时字符串。
 - 每次提交复制实际工作区源文件到不可写的 `source_pin/`，记录逐文件 SHA256、整体源码摘要和 Git commit。它包含尚未提交的本地源代码修改，不能仅用 commit 代替摘要。计算节点不需要 Git。worker 启动前验证 snapshot 和搜索计划，后续 pull 不影响已提交作业。
-- 不跨 trial/model 自动复用 OP/teacher，避免不同维度、预算、seed、preprocessing 的误用。单次模型训练内仍复用原有共享阶段；续训只复用严格身份验证通过的阶段。全部 teacher/OP checkpoint 保存在该模型/seed 的 shared_pin 下。
+- 不跨 trial/model 自动复用 OP/teacher，避免不同维度、预算、seed、preprocessing 的误用。单次模型训练内仍复用原有共享阶段；续训只复用严格身份验证通过的阶段。未完成任务的 teacher/OP checkpoint 保存在 shared_pin；lean 模式任务完整完成后释放阶段副本，最终模型保存推理所需权重。
+
+### 磁盘减负（新 campaign 默认开启）
+
+脚本顶部 `STORAGE_MODE="lean"`、`DATA_CACHE_DIR="$HERE/cache_pin/data"` 控制保存策略。
+相同输入跨 campaign 共享紧凑压缩的 canonical 数据（`data_pin.json.gz`），普通 JSON 元数据
+在 campaign 内通过硬链接共享。搜索只保留验证集当前最优模型；所有 trial 的验证预测、
+指标、配置、历史与成本仍保留。正式训练保留每个 seed 的最终模型和测试预测。
+未完成任务保留精确续训 checkpoint，完整完成后才清理冗余 stage/shared 权重。
+需要所有搜索权重时，新建实验使用 `STORAGE_MODE="full"`。
+
+缓存被排除于源码快照和 Git；同一文件系统上的硬链接不会重复占用数据块。
+旧 campaign 使用旧源码快照，不因拉取更新而自动启用 lean。
+完整策略、临时空间峰值和恢复说明见 [磁盘存储说明](../../docs/MULTI_CIRCUIT_STORAGE_ZH.md)。
 
 ## 5. 搜索与正式训练
 
@@ -137,7 +150,7 @@ python final_exam/multi_circuit/launch_pin.py --init-model lasd_moe_headwise_det
 bash final_exam/multi_circuit/train_multi_pin.sh --campaign /绝对路径/results_pin/multi_..._pin
 ```
 
-已有 campaign 使用其保存的电路/模型/seed/配置/源码，当前 bash 中其它实验参数不会覆盖它；集群资源可调整。完成任务直接跳过；失败任务新建 attempt 目录，原目录保持不变。神经网络从最近完整 epoch 恢复模型、AdamW、RNG、早停和 best 权重；已完成 OP/teacher 阶段不重复优化。未完成 epoch 重跑。XGBoost 中断的 trial 重新拟合，完整 trial/seed 不重跑。
+已有 campaign 使用其保存的电路/模型/seed/配置/源码/存储策略，当前 bash 中其它实验参数不会覆盖它；集群资源可调整。完成任务直接跳过；失败任务新建 attempt 目录，恢复时原目录只读。神经网络从最近完整 epoch 恢复模型、AdamW、RNG、早停和 best 权重；已完成 OP/teacher 阶段不重复优化。未完成 epoch 重跑。任务完整完成后 lean 策略可清理各 attempt 中冗余 checkpoint，状态内记录清理审计。XGBoost 中断的 trial 重新拟合，完整 trial/seed 不重跑。
 
 使用系统文件锁阻止同一个任务并发写；进程崩溃自动释放锁。每个任务原子写 status，保留所有 attempt 及返回码。一个 trial/seed 失败后继续其余可运行任务；网格不完整则阻止该模型选参，其它模型不受影响。
 
@@ -146,9 +159,10 @@ bash final_exam/multi_circuit/train_multi_pin.sh --campaign /绝对路径/result
 目录均位于本任务目录：
 
 - `results_pin/<campaign>/data_pin/`：一次准备的 canonical 数据、manifest、preprocessing、schema。
+- `cache_pin/data/`：跨 campaign 共用的压缩数据缓存，内容哈希标识；数据文件硬链接到各 campaign。
 - `results_pin/<campaign>/search_pin/<模型>/<trial>/`：完整配置、status、各次 attempt。
 - `results_pin/<campaign>/selected_pin/<模型>.json`：锁定的配置。
-- `results_pin/<campaign>/training_pin/seed_<seed>_pin/<模型>/attempt_..._pin/training_pin/`：模型、依赖、阶段 checkpoint、历史、预测、报告。
+- `results_pin/<campaign>/training_pin/seed_<seed>_pin/<模型>/attempt_..._pin/training_pin/`：最终模型、历史、预测、报告；未完成任务另保留阶段 checkpoint。
 - `results_pin/<campaign>/reports_pin/summary_pin.xlsx` 和 `summary_pin.json`：统一统计。
 - `logs_pin/<campaign>/`：每个 trial/seed/attempt 的 worker、阶段 train/evaluate 日志。
 - `hpc_logs_pin/<campaign>/`：共享准备、模型数组、汇总的 Slurm stdout/stderr 和 submission JSON。

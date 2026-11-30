@@ -36,6 +36,10 @@ PROTOCOL="$CONFIG_DIR/protocol_pin.json"  # sampling count/seed, split, normaliz
 RAW_ROOT="$PROJECT_ROOT/runs/raw/full_data"
 DEVICE="cuda"
 MAX_CONCURRENT=2                     # GPU jobs, each executes one model's trials/seeds serially
+STORAGE_MODE="lean"                  # lean (recommended) / full; saved campaign policy wins on resume
+DATA_CACHE_DIR="$HERE/cache_pin/data" # Same-dataset campaigns share compressed data via hardlinks
+# Optional node-local scratch for temporary XGBoost tables (must fit one train+val table).
+# export JEPA_XGBOOST_TMPDIR="/path/to/node-local/scratch"
 SLURM_ACCOUNT="${SLURM_ACCOUNT:-b_phzhwu}"
 SLURM_PARTITION="${SLURM_PARTITION:-ex01A800}"
 SLURM_CPUS="${SLURM_CPUS:-8}"
@@ -48,6 +52,7 @@ PYTHON="${JEPA_SUBMIT_PYTHON:-python3}"
 args=(--circuits "${CIRCUITS[@]}" --models "${MODELS[@]}" --seeds "${SEEDS[@]}"
     --search-seed "$SEARCH_SEED" --mode "$MODE" --config-dir "$CONFIG_DIR" --protocol "$PROTOCOL"
     --raw-root "$RAW_ROOT" --device "$DEVICE" --max-concurrent "$MAX_CONCURRENT"
+    --storage-mode "$STORAGE_MODE" --data-cache-dir "$DATA_CACHE_DIR"
     --account "$SLURM_ACCOUNT" --partition "$SLURM_PARTITION" --cpus "$SLURM_CPUS"
     --mem "$SLURM_MEM" --time "$SLURM_TIME")
 if [[ -n "$CAMPAIGN" ]]; then args+=(--campaign "$CAMPAIGN"); fi

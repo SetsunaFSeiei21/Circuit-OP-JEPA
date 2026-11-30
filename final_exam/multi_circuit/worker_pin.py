@@ -3,13 +3,55 @@ import argparse
 import copy
 import fcntl
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from final_exam.multi_circuit.config_pin import atomic_pin, read_pin, digest_pin
+
+
+def lean_storage_pin(record):
+    # Missing policy means a legacy campaign: never silently prune old results.
+    return record.get('storage', {}).get('mode') == 'lean'
+
+
+def metadata_storage_pin(campaign, record):
+    if not lean_storage_pin(record):
+        return nullcontext()
+    from final_exam.multi_circuit.artifacts_pin import shared_json_artifacts_pin
+    return shared_json_artifacts_pin(campaign/'data_pin/artifacts_pin')
+
+
+def canonical_path_pin(campaign):
+    root = campaign/'data_pin'
+    for name in ('data_pin.json', 'data_pin.json.gz'):
+        if (root/name).is_file():
+            return root/name
+    raise FileNotFoundError(f'Prepared canonical dataset missing in {root}')
+
+
+def compact_search_pin(campaign, model, plan):
+    """Keep the deterministic validation leader; no test data or seed selection."""
+    from final_exam.multi_circuit.retention_pin import compact_completed_task_pin
+    completed = []
+    for trial in plan['trials']:
+        root = campaign/'search_pin'/model/trial['id']
+        path = root/'status_pin.json'
+        if not path.is_file():
+            continue
+        state = read_pin(path)
+        score = state.get('macro_r2')
+        if (state.get('status') == 'complete' and isinstance(score, (int, float))
+                and math.isfinite(score)):
+            completed.append((float(score), trial['id'], root))
+    if not completed:
+        return
+    best = min(completed, key=lambda row: (-row[0], row[1]))[1]
+    for _, trial, root in completed:
+        compact_completed_task_pin(campaign, root, keep_final=(trial == best))
 
 
 @contextmanager
@@ -47,7 +89,7 @@ def verify_shared_pin(campaign):
 def prepare_pin(campaign):
     record = verify_snapshot_pin(campaign)
     root = campaign/'data_pin'
-    with lock_pin(root/'prepare_pin.lock'):
+    with lock_pin(root/'prepare_pin.lock'), metadata_storage_pin(campaign, record):
         identity = digest_pin({'protocol': record['protocol'], 'source': record['source_digest']})
         ready = root/'ready_pin.json'
         if ready.is_file():
@@ -71,8 +113,13 @@ def prepare_pin(campaign):
         cfg['model']['max_devices'] = max(t['config']['model']['max_devices'] for v in plan.values() for t in v['trials'])
         atomic_pin(root/'import_config_pin.json', cfg)
         data_path = root/'data_pin.json'
-        if not data_path.is_file():
-            temporary = root/'data_importing_pin.json'
+        if record.get('canonical_data') and Path(record['canonical_data']).suffix == '.gz':
+            data_path = root/'data_pin.json.gz'
+        if lean_storage_pin(record):
+            from final_exam.multi_circuit.data_cache_pin import ensure_canonical_data_pin
+            data_path = ensure_canonical_data_pin(campaign, record, cfg)
+        elif not data_path.is_file():
+            temporary = root/('data_importing_pin.json.gz' if data_path.suffix == '.gz' else 'data_importing_pin.json')
             if record.get('canonical_data'):
                 import shutil
                 shutil.copyfile(record['canonical_data'], temporary)
@@ -96,7 +143,8 @@ def prepare_pin(campaign):
             ids = set(manifest[split])
             if {row['circuit_id'] for row in dataset['samples'] if row['sample_id'] in ids} != set(cfg['dataset']['train_circuits']):
                 raise ValueError(f'Every circuit needs a nonempty {split} split')
-        atomic_pin(root/'manifest_pin.json', manifest)
+        from experiments.op_transfer.resume import atomic_json
+        atomic_json(root/'manifest_pin.json', manifest)
         ctx = MultiCircuitContextPin(dataset, manifest, cfg, 'cpu', {}, root)
         from device_jepa.comparison import regression_metrics
         eligibility = {}
@@ -123,11 +171,13 @@ def fit_task_pin(task_path):
     record = verify_snapshot_pin(campaign)
     verify_shared_pin(campaign)
     from final_exam.run_pin import run_experiment_pin
-    run_experiment_pin(campaign/'data_pin/data_pin.json', task['config'], task['output'],
-        [task['model']], [task['seed']], record['device'], log_dir=task['logs'],
-        manifest_path=campaign/'data_pin/manifest_pin.json', smoke=record['smoke'],
-        resume_from=task['resume_from'], joint=True, evaluation_split=task['split'],
-        preprocessing_path=campaign/'data_pin/preprocessing_pin.json')
+    with metadata_storage_pin(campaign, record):
+        run_experiment_pin(canonical_path_pin(campaign), task['config'], task['output'],
+            [task['model']], [task['seed']], record['device'], log_dir=task['logs'],
+            manifest_path=campaign/'data_pin/manifest_pin.json', smoke=record['smoke'],
+            resume_from=task['resume_from'], joint=True, evaluation_split=task['split'],
+            preprocessing_path=campaign/'data_pin/preprocessing_pin.json',
+            compact_stage_checkpoints=lean_storage_pin(record))
 
 
 def run_task_pin(campaign, model, seed, config, root, split):
@@ -192,12 +242,17 @@ def model_worker_pin(campaign, index, mode):
     with lock_pin(campaign/'locks_pin'/f'{model}.lock'):
         if mode in ('all', 'search'):
             results = []
+            if lean_storage_pin(record):
+                compact_search_pin(campaign, model, plan)
             for trial in plan['trials']:
                 print(f'Search {model} {trial["id"]}', flush=True)
                 status = run_task_pin(campaign, model, record['protocol']['search_seed'], trial['config'],
                                       campaign/'search_pin'/model/trial['id'], 'val')
                 results.append(dict(trial=trial['id'], parameters=trial['parameters'],
                                     status=status['status'], macro_r2=status.get('macro_r2')))
+                atomic_pin(campaign/'search_pin'/model/'trials_pin.json', results)
+                if lean_storage_pin(record):
+                    compact_search_pin(campaign, model, plan)
             atomic_pin(campaign/'search_pin'/model/'trials_pin.json', results)
             # Do not silently pick a winner from an incomplete intended grid.
             if any(r['status'] != 'complete' or r['macro_r2'] is None for r in results):
@@ -228,6 +283,9 @@ def model_worker_pin(campaign, index, mode):
                                  campaign/'training_pin'/f'seed_{seed}_pin'/model, 'test')
             if status['status'] != 'complete':
                 failures.append(seed)
+            elif lean_storage_pin(record):
+                from final_exam.multi_circuit.retention_pin import compact_completed_task_pin
+                compact_completed_task_pin(campaign, campaign/'training_pin'/f'seed_{seed}_pin'/model)
         if failures:
             raise RuntimeError(f'{model}: failed formal seeds {failures}; completed seeds are preserved')
 

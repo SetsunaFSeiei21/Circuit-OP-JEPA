@@ -31,7 +31,7 @@ def snapshot_pin(destination):
         path = Path(name)
         if not name or path.parts[0] not in allowed or not (ROOT/path).is_file():
             continue
-        if any(p in ('results_pin','logs_pin','hpc_logs_pin','__pycache__') for p in path.parts):
+        if any(p in ('results_pin','logs_pin','hpc_logs_pin','cache_pin','__pycache__') for p in path.parts):
             continue
         if (ROOT/path).is_symlink():
             raise ValueError(f'Source snapshots require regular files: {name}')
@@ -153,6 +153,10 @@ def main(argv=None):
     parser.add_argument('--max-concurrent',type=int,default=2)
     parser.add_argument('--device',default='cuda')
     parser.add_argument('--smoke',action='store_true')
+    parser.add_argument('--storage-mode',choices=['lean','full'],default='lean',
+                        help='New campaigns: lean shares compressed data and keeps only the best search checkpoint')
+    parser.add_argument('--data-cache-dir',type=Path,
+                        help='Shared immutable canonical data cache; default multi_circuit/cache_pin/data')
     parser.add_argument('--dry-run',action='store_true')
     parser.add_argument('--local',action='store_true')
     parser.add_argument('--account',default=os.environ.get('SLURM_ACCOUNT','b_phzhwu'))
@@ -181,6 +185,10 @@ def main(argv=None):
             hpc_dir=str(ROOT/'final_exam/multi_circuit/hpc_logs_pin'/tag),
             conda_home=os.environ.get('JEPA_CONDA_HOME','/share/software/anaconda3'),
             conda_env=os.environ.get('JEPA_CONDA_ENV','newbase'),code_commit='DRY_RUN')
+        record['storage'] = dict(version=1, mode=args.storage_mode,
+            data_cache_root=str((args.data_cache_dir or ROOT/'final_exam/multi_circuit/cache_pin/data').resolve()),
+            search_checkpoints='best' if args.storage_mode == 'lean' else 'all',
+            formal_checkpoints='all_final', incomplete_checkpoints='epoch_resume')
         if not args.dry_run:
             if not args.local and shutil.which('sbatch') is None:raise ValueError('sbatch unavailable; use --local inside an allocation')
             if not args.canonical_data:
@@ -198,6 +206,7 @@ def main(argv=None):
         total_search_runs=sum(counts.values()) if args.mode!='train' else 0,
         total_formal_runs=len(plan)*len(record['protocol']['seeds']) if args.mode!='search' else 0,
         max_concurrent_model_jobs=args.max_concurrent,smoke=record['smoke']),indent=2),flush=True)
+    print('Storage:', json.dumps(record.get('storage', {'mode':'legacy_full'})), flush=True)
     if not args.dry_run:
         Path(record['hpc_dir']).mkdir(parents=True,exist_ok=True)
         Path(record['log_dir']).mkdir(parents=True,exist_ok=True)
