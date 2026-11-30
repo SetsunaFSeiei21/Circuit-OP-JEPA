@@ -1,0 +1,48 @@
+{
+  "op_predictor": {
+    "model": {
+      "dim": 128,
+      "heads": 8,
+      "encoder_layers": 6,
+      "cross_layers": 3,
+      "ffn_dim": 512,
+      "dropout": 0.1,
+      "max_devices": 200,
+      "terminal_bias": true
+    },
+    "training": {
+      "epochs": 30,
+      "batch_size": 32,
+      "lr": 0.0001,
+      "weight_decay": 0.0001,
+      "grad_clip": 1.0,
+      "patience": 10,
+      "progress_every": 100,
+      "torch_threads": 1
+    }
+  },
+  "dataset": {
+    "split_ratios": [0.8, 0.1, 0.1],
+    "split_seed": 17,
+    "max_samples_per_circuit": null,
+    "sampling_seed": 17
+  },
+  "normalization": {
+    "weighting": "equal_circuit",
+    "op_fields": null,
+    "parameters": {},
+    "op": {}
+  },
+  "op_test": {
+    "save_predictions": false,
+    "lasd": {
+      "aggregation_distance": 2,
+      "hidden_dim": 128,
+      "dropout": 0.0,
+      "score_chunk_size": 128,
+      "checkpoint_scores": true,
+      "diagnostic_samples": 0,
+      "hyper_connection_streams": 4
+    }
+  }
+}
