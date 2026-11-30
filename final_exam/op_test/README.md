@@ -127,6 +127,17 @@ python3 final_exam/op_test/launch.py \
 
 ## 查看与重新统计
 
+每个模型、每个 seed 评估完成后，训练日志会立即打印验证集和测试集的逐 OP 字段指标，包括有效器件标签数、MAE、RMSE、R²、归一化 MSE/RMSE 及覆盖情况。多电路同时打印 pooled 和各电路的表格。输出同时写入 `logs/<run>/run_*.log`、对应模型的 `seed_<seed>/<model>/attempt_*.log` 和 Slurm 标准输出；恢复时跳过的已完成任务会在本次总日志中重新打印保存的报告。
+
+已经提交的作业仍使用旧源码快照，不会自动增加这些日志。可以用下面的命令读取已有报告，**不加载模型、不重新训练、不需要 GPU/PyTorch、不修改原结果**：
+
+```bash
+python3 -m final_exam.op_test.report_log \
+  --run /绝对路径/final_exam/op_test/results/已有实验目录
+```
+
+默认显示全部已保存模型与 seed 的 test 报告；可以用 `--splits val test` 同时查看验证集，或用 `--models op_device_lasd_v7 --seeds 17` 过滤。`--run` 后可填写多个实验目录。将输出接到 `tee /自己的日志路径/op_test_reports.log` 可另存为文本。未完成评估的任务没有报告，不会凭空补结果。
+
 每个字段按原始物理单位报告 MAE、RMSE、R²，并报告归一化误差。先为每个 seed 计算指标，再在全部已完成的指定 seed 上计算 `mean ± std`，其中 `std` 是样本标准差（`ddof=1`）。单 seed 的标准差记为 `null/NA`，不写成 0；缺失、常数目标等无法定义 R² 的情况也明确记为无值。
 
 多电路报告有两种视图：

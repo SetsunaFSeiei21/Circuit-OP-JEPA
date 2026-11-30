@@ -27,6 +27,7 @@ from .config import resolve_config
 from .data import OPDataContext
 from .evaluate import evaluate
 from .models import MODEL_NAMES, build_model
+from .report_log import print_report
 from .summarize import summarize
 
 
@@ -176,6 +177,9 @@ def _task(ctx, support, manifest, config, name, seed, root, logs, run_identity):
         for item in status['attempts']:
             shutil.rmtree(task / item['directory'], ignore_errors=True)
         print(f'{name} seed={seed}: completed, skipping', flush=True)
+        for split in ('val', 'test'):
+            path = task / f'report_{split}.json'
+            print_report(read_json(path), path)
         return
     options = engine.settings(config)
     seed_everything(seed, options['torch_threads'])
@@ -226,13 +230,16 @@ def _task(ctx, support, manifest, config, name, seed, root, logs, run_identity):
             atomic_json(task / 'history.json', history)
             atomic_json(task / 'architecture.json', model.architecture_contract)
             for split in ('val', 'test'):
+                print(f'[OP EVAL START] model={name} seed={seed} split={split}', flush=True)
                 predictions = (task / f'predictions_{split}.jsonl.gz'
                                if config['op_test']['save_predictions'] else None)
                 report = evaluate(model, ctx, split, batch_size=options['batch_size'],
                                   predictions_path=predictions)
                 report.update(model=name, seed=seed, selection=cost['selection'],
                               selected_state_digest=cost['selected_state_digest'])
-                atomic_json(task / f'report_{split}.json', report)
+                report_path = task / f'report_{split}.json'
+                atomic_json(report_path, report)
+                print_report(report, report_path)
         names = ['checkpoint.pt', 'cost.json', 'history.json', 'architecture.json',
                  'report_val.json', 'report_test.json']
         if config['op_test']['save_predictions']:

@@ -13,6 +13,7 @@ from experiments.op_transfer import engine
 from final_exam.op_test.config import resolve_config
 from final_exam.op_test.data import OPDataContext
 from final_exam.op_test.models import MODEL_NAMES
+from final_exam.op_test.report_log import format_report
 from final_exam.op_test.run import load_checkpoint, run_experiment
 
 
@@ -71,6 +72,14 @@ def test_three_models_two_seeds_joint_no_performance_replay_and_resume(inputs, t
             report = read(task/'report_test.json')
             assert report['model'] == name and report['seed'] == seed
             assert set(report['circuits']) == {'synthetic_0','synthetic_1'}
+            task_log = (out/'logs'/f'seed_{seed}'/name/'attempt_001.log').read_text()
+            run_log = (out/'logs/run_001.log').read_text()
+            for split in ('val', 'test'):
+                report_path = task/f'report_{split}.json'
+                expected = format_report(read(report_path), report_path)
+                assert expected in task_log
+                assert expected in run_log
+                assert f'[OP EVAL START] model={name} seed={seed} split={split}' in task_log
             poisoned = deepcopy(batch)
             poisoned['op'][:] = float('nan')
             poisoned['op_mask'] = ~poisoned['op_mask']
@@ -79,6 +88,11 @@ def test_three_models_two_seeds_joint_no_performance_replay_and_resume(inputs, t
     with patch.object(torch.optim.AdamW, 'step', side_effect=AssertionError('completed model retrained')):
         resumed = run_experiment(**kwargs, resume=True)
     assert resumed['status'] == 'complete'
+    replay_log = (out/'logs/run_002.log').read_text()
+    for seed in (17, 29):
+        for name in MODEL_NAMES:
+            report_path = out/'training'/f'seed_{seed}'/name/'report_test.json'
+            assert format_report(read(report_path), report_path) in replay_log
     assert (out/'summary_per_circuit.csv').is_file()
     assert (out/'summary_pooled.csv').is_file()
     with pytest.raises(ValueError, match='already exists'):
