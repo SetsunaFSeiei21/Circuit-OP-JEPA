@@ -6,7 +6,10 @@ import json
 import os
 from pathlib import Path
 from final_exam.run_pin import MODEL_NAMES_PIN, CASCADE_MODELS_PIN, ALL_GATE_MODELS_PIN, WIDTH_MODELS_PIN
-from final_exam.lasd_moe_registry_pin import GRAPH_LAYER_POWER_MODELS_PIN, LASD_MOE_MODELS_PIN
+from final_exam.lasd_moe_registry_pin import (
+    GRAPH_LAYER_POWER_MODELS_PIN, LASD_MOE_MODELS_PIN, LASD_OP_VARIANTS_PIN,
+    lasd_moe_settings_pin,
+)
 
 BASELINES_PIN = tuple(MODEL_NAMES_PIN[:8])
 ROOT = Path(__file__).resolve().parent
@@ -34,6 +37,9 @@ def materialize_op_predictor_pin(config, model):
         width = dict(n_experts=4, hidden_dim=config['model']['dim'], dropout=config['model']['dropout'])
         width.update(config.get('width_decoder_pin', {}))
         existing['width_decoder_pin'] = {**width, **existing.get('width_decoder_pin', {})}
+    if model in LASD_OP_VARIANTS_PIN:
+        existing['lasd'] = lasd_moe_settings_pin({'aggregation_distance': 2,
+            'hyper_connection_streams': 4, 'diagnostic_samples': 0, **existing.get('lasd', {})})
     return config
 
 
@@ -92,7 +98,7 @@ def allowed_grid_pin(model):
         result |= {'width_decoder_pin.' + k for k in ('n_experts', 'hidden_dim', 'dropout')}
     if model.startswith('lasd_'):
         result |= {'lasd_moe_pin.' + k for k in ('hidden_dim', 'dropout')}
-    if model in GRAPH_LAYER_POWER_MODELS_PIN:
+    if model in GRAPH_LAYER_POWER_MODELS_PIN or model in LASD_OP_VARIANTS_PIN:
         result.add('lasd_moe_pin.aggregation_distance')
     if model in OP_MODELS_PIN:
         op_arch = {'dim', 'encoder_layers', 'dropout'}
@@ -105,6 +111,11 @@ def allowed_grid_pin(model):
         result |= {'op_predictor.model.' + key for key in op_arch}
         result |= {'op_predictor.training.' + key for key in
                    ('epochs', 'lr', 'batch_size', 'weight_decay', 'grad_clip', 'patience')}
+        if model in LASD_OP_VARIANTS_PIN:
+            result |= {'op_predictor.lasd.' + key for key in
+                       ('aggregation_distance', 'hidden_dim', 'dropout')}
+            if LASD_OP_VARIANTS_PIN[model][1] == 'op_device_lasd_v9':
+                result.add('op_predictor.lasd.hyper_connection_streams')
     return result
 
 
@@ -123,7 +134,7 @@ def model_config_pin(model, config_dir, protocol):
     return config
 
 
-def expand_grid_pin(model, config, space):
+def expand_grid_pin(model, config, space, *, defer_transfer_compatibility=False):
     if set(space) != {'grid'} or not isinstance(space['grid'], dict):
         raise ValueError('Search file must contain exactly a grid object')
     grid = space['grid']
@@ -159,7 +170,7 @@ def expand_grid_pin(model, config, space):
                     not 0 < op_model['cross_layers'] < op_model['encoder_layers']):
                 skipped.append({'parameters': params, 'reason': 'OP head divisibility or PE/encoder depth'})
                 continue
-            if model == 'deepgen_op_pretrained_pin' and any(
+            if model == 'deepgen_op_pretrained_pin' and not defer_transfer_compatibility and any(
                     op_model[k] != m[k] for k in ('dim', 'encoder_layers', 'dropout', 'max_devices')):
                 skipped.append({'parameters': params, 'reason':
                     'DeepGEN transfers its encoder: OP and downstream encoder settings must match'})
@@ -170,13 +181,91 @@ def expand_grid_pin(model, config, space):
     return trials, skipped
 
 
+TRANSFER_KEYS_PIN = ('dim', 'encoder_layers', 'dropout', 'max_devices')
+
+
+def with_selected_op_pin(model, trial, selected_op):
+    """Install a locked OP config; never overwrite explicit downstream choices."""
+    cfg = copy.deepcopy(trial['config'])
+    cfg['op_predictor'] = copy.deepcopy(selected_op)
+    if model == 'deepgen_op_pretrained_pin':
+        for key in TRANSFER_KEYS_PIN:
+            if 'model.' + key not in trial['parameters']:
+                cfg['model'][key] = selected_op['model'][key]
+        if any(cfg['model'][key] != selected_op['model'][key] for key in TRANSFER_KEYS_PIN):
+            return None
+    return cfg
+
+
+def expand_staged_grid_pin(model, config, space):
+    """New campaigns: OP-validation search, then conditional performance search.
+
+    Legacy flat op_predictor.* choices are accepted, but are searched only in
+    the OP stage. Saved legacy plans remain untouched by the worker.
+    """
+    if (not isinstance(space, dict) or set(space) - {'grid', 'op_grid'}
+            or 'grid' not in space or not isinstance(space['grid'], dict)
+            or not isinstance(space.get('op_grid', {}), dict)):
+        raise ValueError('Search file needs grid and optional op_grid objects')
+    downstream = {k: v for k, v in space['grid'].items() if not k.startswith('op_predictor.')}
+    op_grid = {k: v for k, v in space['grid'].items() if k.startswith('op_predictor.')}
+    for key, values in space.get('op_grid', {}).items():
+        if not key.startswith('op_predictor.'):
+            raise ValueError('op_grid accepts only op_predictor.* paths')
+        if key in op_grid:
+            raise ValueError(f'Duplicate OP grid path in grid and op_grid: {key}')
+        op_grid[key] = values
+    if model not in OP_MODELS_PIN:
+        if op_grid:
+            raise ValueError(f'{model} has no OP pretraining stage')
+        trials, skipped = expand_grid_pin(model, config, {'grid': downstream})
+        return dict(config=config, trials=trials, skipped=skipped)
+    config = materialize_op_predictor_pin(copy.deepcopy(config), model)
+    if model in GRAPH_LAYER_POWER_MODELS_PIN or model in LASD_OP_VARIANTS_PIN:
+        config.setdefault('lasd_moe_pin', {}).setdefault('aggregation_distance', 2)
+    # DeepGEN transfers the encoder: evaluate each OP candidate with that same
+    # architecture, then condition downstream candidates on the selected one.
+    op_expansion = dict(op_grid)
+    if model == 'deepgen_op_pretrained_pin':
+        unknown = set(op_grid) - allowed_grid_pin(model)
+        if unknown:
+            raise ValueError(f'Inactive/unapproved OP search dimensions: {sorted(unknown)}')
+        for key, values in op_grid.items():
+            if not isinstance(values, list) or not values or len({digest_pin(v) for v in values}) != len(values):
+                raise ValueError(f'Grid {key} needs distinct nonempty choices')
+        op_trials, op_skipped = [], []
+        for values in itertools.product(*op_grid.values()):
+            cfg = copy.deepcopy(config)
+            params = dict(zip(op_grid, values))
+            for key, value in params.items():
+                set_path_pin(cfg, key, value)
+            for key in TRANSFER_KEYS_PIN:
+                cfg['model'][key] = cfg['op_predictor']['model'][key]
+            try:
+                valid, skipped = expand_grid_pin(model, cfg, {'grid': {}})
+            except ValueError as exc:
+                if str(exc).startswith('No valid grid combinations'):
+                    op_skipped.append(dict(parameters=params, reason='OP head divisibility or PE/encoder depth'))
+                    continue
+                raise
+            op_trials.append(dict(id='trial_' + digest_pin(params)[:12] + '_pin', parameters=params, config=valid[0]['config']))
+        if not op_trials:
+            raise ValueError(f'No valid OP grid combinations for {model}')
+    else:
+        op_trials, op_skipped = expand_grid_pin(model, config, {'grid': op_expansion})
+    trials, skipped = expand_grid_pin(model, config, {'grid': downstream}, defer_transfer_compatibility=True)
+    return dict(config=config, trials=trials, skipped=skipped, op_search=dict(
+        version=1, selection='op_validation_normalized_field_mse', direction='minimize',
+        trials=op_trials, skipped=op_skipped))
+
+
 def init_model_pin(model, config_dir):
     if model not in MODEL_NAMES_PIN or '_shuffle_' in model:
         raise ValueError('Choose a registered, non-shuffle pin model')
     cfg = read_pin(ROOT/'configs_pin'/'template_pin.json')
     cfg['final_exam_pin']['models'] = [model]
     materialize_op_predictor_pin(cfg, model)
-    if model in GRAPH_LAYER_POWER_MODELS_PIN:
+    if model in GRAPH_LAYER_POWER_MODELS_PIN or model in LASD_OP_VARIANTS_PIN:
         cfg['lasd_moe_pin']['aggregation_distance'] = 2
     path = Path(config_dir)/'models'/f'{model}.json'
     gridpath = Path(config_dir)/'search_spaces'/f'{model}.json'

@@ -26,8 +26,8 @@ fields retain the historical shared values, so old run/checkpoint configs work.
 
     value = copy.deepcopy(config)
     section = value.get('op_predictor', {})
-    if not isinstance(section, dict) or set(section) - {'model', 'training', 'width_decoder_pin'}:
-        raise ValueError('op_predictor accepts model, training and width_decoder_pin only')
+    if not isinstance(section, dict) or set(section) - {'model', 'training', 'width_decoder_pin', 'lasd'}:
+        raise ValueError('op_predictor accepts model, training, width_decoder_pin and lasd only')
     model = section.get('model', {})
     training = section.get('training', {})
     if not isinstance(model, dict):
@@ -35,6 +35,9 @@ fields retain the historical shared values, so old run/checkpoint configs work.
     if not isinstance(training, dict) or set(training) - OP_TRAINING_KEYS:
         raise ValueError('Unknown op_predictor.training settings; accepted keys: '
                          + ', '.join(sorted(OP_TRAINING_KEYS)))
+    if 'lasd' in section:
+        from final_exam.lasd_moe_registry_pin import lasd_moe_settings_pin
+        value['op_predictor']['lasd'] = lasd_moe_settings_pin(section['lasd'])
     # Historical resumable checkpoints hash the literal stage config. Do not
     # materialize defaults in old configs: preserving behavior alone would still
     # change their identity and prevent an otherwise safe recovery.

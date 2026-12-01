@@ -18,7 +18,7 @@ from torch import nn
 
 from device_jepa.model import EncoderBlock, ModelConfig
 from final_exam.lasd_moe_registry_pin import (
-    LASD_MOE_MODELS_PIN, lasd_moe_settings_pin, lasd_moe_spec_pin,
+    LASD_MOE_MODELS_PIN, LASD_OP_VARIANTS_PIN, lasd_moe_settings_pin, lasd_moe_spec_pin,
 )
 from .attention_score_pin import AttentionScoreExtractorPin, layer_score_features_pin
 from .attention_power_score_pin import AttentionPowerScoreExtractorPin
@@ -105,7 +105,12 @@ class LASDMoEModelPin(DeviceOPGateModelPin):
     def __init__(self, mode, config, prep, predictor, lasd_moe_config=None):
         if mode not in LASD_MOE_MODELS_PIN:
             raise ValueError('Unknown LASD-MoE model')
-        if type(predictor) is not DeviceOPPredictorPin:
+        if mode in LASD_OP_VARIANTS_PIN:
+            from .lasd_op_predictor_pin import LASDDeviceOPPredictorPin
+            if (type(predictor) is not LASDDeviceOPPredictorPin
+                    or predictor.model_name != LASD_OP_VARIANTS_PIN[mode][1]):
+                raise ValueError('LASD v10/v11 require their matching device OP LASD predictor')
+        elif type(predictor) is not DeviceOPPredictorPin:
             raise ValueError('LASD-MoE requires the ordinary device-level OP predictor')
         # Initialize the common network in the same order for each paired experiment.
         super().__init__('device_op_cascade_pin', config, prep, predictor)

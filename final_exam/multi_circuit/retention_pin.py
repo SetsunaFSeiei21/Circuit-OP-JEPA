@@ -164,3 +164,52 @@ def compact_completed_task_pin(campaign, task_root, *, keep_final=True):
         status['retention'] = audit
         atomic_pin(status_path, status)
         return audit
+
+
+def compact_completed_op_task_pin(campaign, task_root, *, keep_checkpoint=True):
+    """OP search retains its validation leader, even inside shared_pin.
+
+    Unlike performance tasks there are no prediction arrays. Incomplete OP
+    attempts retain resumable weights. Reports and selection metadata survive
+    pruning, so completed losing trials never need to train again.
+    """
+    if type(keep_checkpoint) is not bool:
+        raise ValueError('keep_checkpoint must be a boolean')
+    campaign = Path(campaign).resolve()
+    root = _inside(Path(task_root).absolute(), campaign)
+    if root == campaign or not root.is_dir():
+        raise ValueError('Retention requires an existing OP task directory')
+    state_path = _inside(root/'status_pin.json', root)
+    flags = os.O_WRONLY | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0)
+    descriptor = os.open(_inside(root/'task_pin.lock', root), flags, 0o600)
+    with os.fdopen(descriptor, 'a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return dict(action='skipped', reason='busy')
+        state = json.loads(state_path.read_text())
+        if state.get('status') != 'complete':
+            return dict(action='skipped', reason='not_complete')
+        if state.get('task_kind') != 'op_pretraining' or state.get('split') != 'val':
+            raise ValueError('Expected a completed validation-only OP task')
+        output = _training_output(state['training_output'], root)
+        report_path = _inside(state['report'], root)
+        checkpoint = _inside(state['checkpoint'], root)
+        if report_path != output/'op_pretraining_pin.json' or not report_path.is_file():
+            raise ValueError('Completed OP report missing or outside current output')
+        if keep_checkpoint and not checkpoint.is_file():
+            raise ValueError('Winning OP checkpoint is missing')
+        outputs = {output, *(_training_output(a['output'], root) for a in state.get('attempts', []))}
+        candidates = {path for attempt in outputs for path in _files_under(attempt, root)
+                      if path.suffix == '.pt' and not (keep_checkpoint and path == checkpoint)}
+        removed_bytes = sum(path.stat().st_size for path in candidates)
+        for path in candidates:
+            path.unlink()
+        previous = state.get('retention', {})
+        audit = dict(policy='lean_op_search_v1', action='compacted',
+            final_checkpoint_retained=keep_checkpoint,
+            removed_bytes=previous.get('removed_bytes', 0) + removed_bytes,
+            removed_file_count=previous.get('removed_file_count', 0) + len(candidates), timestamp=time.time())
+        state['retention'] = audit
+        atomic_pin(state_path, state)
+        return audit

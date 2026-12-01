@@ -299,6 +299,9 @@ def describe_model_pin(model):
     from .lasd_moe_pin import LASDMoEModelPin, describe_lasd_moe_model_pin
     if isinstance(model, LASDMoEModelPin):
         return describe_lasd_moe_model_pin(model)
+    from .lasd_op_predictor_pin import LASDDeviceOPPredictorPin, describe_lasd_op_predictor_pin
+    if isinstance(model, LASDDeviceOPPredictorPin):
+        return describe_lasd_op_predictor_pin(model)
     from .width_decoder_pin import WidthDeviceOPPredictorPin, WidthDecoderModelPin, describe_width_model_pin
     if isinstance(model, (WidthDeviceOPPredictorPin, WidthDecoderModelPin)):
         return describe_width_model_pin(model)
@@ -327,6 +330,9 @@ def rebuild_model_pin(recipe, config, prep):
     """Restore pin encoders, pooling, broadcast and frozen branches from metadata."""
     _pin_prep(prep)
     kind = recipe['kind']
+    if kind == 'lasd_device_op_predictor_pin':
+        from .lasd_op_predictor_pin import rebuild_lasd_op_predictor_pin
+        return rebuild_lasd_op_predictor_pin(recipe, config, prep)
     if kind == 'lasd_moe_pin':
         from .lasd_moe_pin import rebuild_lasd_moe_model_pin
         return rebuild_lasd_moe_model_pin(recipe, config, prep)

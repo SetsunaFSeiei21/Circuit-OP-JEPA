@@ -18,6 +18,8 @@ SEEDS=(17 29 43)
 # v7: lasd_moe_pin.aggregation_distance uses orders 1..K (default 2; 1 matches v3).
 # v8: same multi-order routing, with v5 PE Hyper-Connection; K=1 matches v5.
 # v9: v8 plus v6 LayerNorm after the last-PE residual sum, before the decoder.
+# v10/v11: v7/v9 downstream plus the matching LASD OP predictor, pretrained then frozen.
+# op_predictor.model/training/lasd configure OP independently from model/op_transfer/lasd_moe_pin.
 CONFIG="$PROJECT_ROOT/final_exam/configs/lasd_moe_pin.json"
 RAW_ROOT="$PROJECT_ROOT/runs/raw/full_data"
 DEVICE="cuda"
@@ -43,13 +45,13 @@ for argument in "$@"; do
     case "$argument" in
         --dry-run) DRY_RUN=1 ;;
         --smoke) SMOKE=1 ;;
-        --headwise|--headwise-v1|--hyper-connection|--hyper-connection-grad|--global-stats|--graph-layer|--graph-layer-detach|--graph-layer-detach-variants|--graph-layer-detach-v4|--graph-layer-detach-v5|--graph-layer-detach-v6|--graph-layer-detach-v5-v6|--graph-layer-detach-v7|--graph-layer-detach-v8|--graph-layer-detach-v9|--graph-layer-detach-v8-v9)
+        --headwise|--headwise-v1|--hyper-connection|--hyper-connection-grad|--global-stats|--graph-layer|--graph-layer-detach|--graph-layer-detach-variants|--graph-layer-detach-v4|--graph-layer-detach-v5|--graph-layer-detach-v6|--graph-layer-detach-v5-v6|--graph-layer-detach-v7|--graph-layer-detach-v8|--graph-layer-detach-v9|--graph-layer-detach-v8-v9|--graph-layer-detach-v10|--graph-layer-detach-v11|--graph-layer-detach-v10-v11)
             if [[ -n "$model_preset" && "$model_preset" != "$argument" ]]; then
                 echo 'Select one model preset per submission.' >&2; exit 2
             fi
             model_preset="$argument" ;;
         -h|--help)
-            echo 'Usage: bash final_exam/single_circuit_pin/train_lasd_moe_pin.sh [--headwise | --headwise-v1 | --hyper-connection | --hyper-connection-grad | --global-stats | --graph-layer | --graph-layer-detach | --graph-layer-detach-variants | --graph-layer-detach-v4 | --graph-layer-detach-v5 | --graph-layer-detach-v6 | --graph-layer-detach-v5-v6 | --graph-layer-detach-v7 | --graph-layer-detach-v8 | --graph-layer-detach-v9 | --graph-layer-detach-v8-v9] [--dry-run] [--smoke]'
+            echo 'Usage: bash final_exam/single_circuit_pin/train_lasd_moe_pin.sh [--headwise | --headwise-v1 | --hyper-connection | --hyper-connection-grad | --global-stats | --graph-layer | --graph-layer-detach | --graph-layer-detach-variants | --graph-layer-detach-v4 | --graph-layer-detach-v5 | --graph-layer-detach-v6 | --graph-layer-detach-v5-v6 | --graph-layer-detach-v7 | --graph-layer-detach-v8 | --graph-layer-detach-v9 | --graph-layer-detach-v8-v9 | --graph-layer-detach-v10 | --graph-layer-detach-v11 | --graph-layer-detach-v10-v11] [--dry-run] [--smoke]'
             echo 'Edit CIRCUITS, MODELS, SEEDS, CONFIG and cluster settings at the top.'
             echo '--headwise selects lasd_moe_headwise_pin and lasd_moe_headwise_detach_pin for the configured circuits and seeds.'
             echo '--headwise-v1 compares lasd_moe_headwise_pin_v1 and lasd_moe_headwise_detach_pin_v1, with a last-PE residual.'
@@ -67,6 +69,9 @@ for argument in "$@"; do
             echo '--graph-layer-detach-v8 adds v5 Hyper-Connection inside performance PE blocks to v7 multi-order routing.'
             echo '--graph-layer-detach-v9 uses LayerNorm(last PE + score fusion) before the decoder on top of v8.'
             echo '--graph-layer-detach-v8-v9 compares v8 and v9 with the same configured circuits and seeds.'
+            echo '--graph-layer-detach-v10 runs v7 downstream with a pretrained, frozen LASD-v7 OP predictor.'
+            echo '--graph-layer-detach-v11 runs v9 downstream with a pretrained, frozen LASD-v9 OP predictor.'
+            echo '--graph-layer-detach-v10-v11 compares both; op_predictor.lasd configures OP routing independently.'
             echo 'Set lasd_moe_pin.aggregation_distance for v7/v8/v9 (positive integer, default 2); hyper_connection_streams controls v8/v9 HC streams (default 4).'
             echo 'Graph/layer routing uses circuit-masked graph blocks, then per-node depth attention and an H-logit MLP.'
             echo 'Global context uses per-graph/per-PE/per-head mean R, std R, std T and their differences.'
@@ -91,6 +96,10 @@ case "$model_preset" in
     --graph-layer-detach-v7) MODELS=(lasd_graph_layer_headwise_detach_pin_v7) ;;
     --graph-layer-detach-v8) MODELS=(lasd_graph_layer_headwise_detach_pin_v8) ;;
     --graph-layer-detach-v9) MODELS=(lasd_graph_layer_headwise_detach_pin_v9) ;;
+    --graph-layer-detach-v10) MODELS=(lasd_graph_layer_headwise_detach_pin_v10) ;;
+    --graph-layer-detach-v11) MODELS=(lasd_graph_layer_headwise_detach_pin_v11) ;;
+    --graph-layer-detach-v10-v11) MODELS=(lasd_graph_layer_headwise_detach_pin_v10
+                                        lasd_graph_layer_headwise_detach_pin_v11) ;;
     --graph-layer-detach-v8-v9) MODELS=(lasd_graph_layer_headwise_detach_pin_v8
                                       lasd_graph_layer_headwise_detach_pin_v9) ;;
     --graph-layer-detach-v5-v6) MODELS=(lasd_graph_layer_headwise_detach_pin_v5

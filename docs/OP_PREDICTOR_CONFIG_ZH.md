@@ -80,24 +80,34 @@ OP 预测器的结构和预训练超参数现在集中在顶层 `op_predictor`�
 
 旧 `experiments/op_transfer` 中的 `dual_predicted_op` 直接融合两侧 Encoder 隐藏表示，仍要求 OP 与下游 `dim` 一致；深度和训练参数可以独立设置。这不限制通过物理 OP 字段连接的普通 Cascade / LASD。
 
+## LASD OP 预测器
+
+`lasd_graph_layer_headwise_detach_pin_v10` 使用 `op_test` 的 LASD-v7 OP predictor，
+下游仍是 v7；`_v11` 使用 LASD-v9 OP predictor，下游仍是 v9。
+OP 的 LASD 配置放在 `op_predictor.lasd`，与性能侧 `lasd_moe_pin` 分开。
+两侧的 `aggregation_distance`、`hidden_dim`、`dropout`、`hyper_connection_streams`
+可以独立设置；普通 OP predictor 不使用这些参数。OP 预训练完成后仍冻结。
+完整用法见 [v10/v11 说明](../final_exam/GRAPH_V10_V11_OP_LASD_pin.md)。
+
 ## 多电路网格
 
 例如固定性能模型，仅搜索 OP 的 PE 深度和学习率：
 
 ```json
 {
-  "grid": {
+  "op_grid": {
     "op_predictor.model.cross_layers": [1, 3],
     "op_predictor.training.lr": [0.0001, 0.0003]
-  }
+  },
+  "grid": {}
 }
 ```
 
-也可同时搜索两侧：`model.*` / `op_transfer.lr` 控制性能侧，`op_predictor.model.*` / `op_predictor.training.*` 控制 OP 侧。OP 的 `epochs`、`lr`、`batch_size`、`weight_decay`、`grad_clip`、`patience` 支持网格；普通 OP 不接受无效的 Decoder 结构网格，宽 OP 才允许 OP Decoder 与混合读出参数。违反 OP 头数整除关系、SE/PE 深度或 DeepGEN Encoder 迁移兼容性的组合记录为 skipped。
+也可搜索两侧：`grid` 中的 `model.*` / `op_transfer.lr` 控制性能侧，`op_grid` 中的 `op_predictor.model.*` / `op_predictor.training.*` 控制 OP 侧。OP 的 `epochs`、`lr`、`batch_size`、`weight_decay`、`grad_clip`、`patience` 支持网格；普通 OP 不接受无效的 Decoder 结构网格，宽 OP 才允许 OP Decoder 与混合读出参数。v10/v11 额外接受实际启用的 `op_predictor.lasd.*` 结构参数。违反 OP 头数整除关系、SE/PE 深度或 DeepGEN Encoder 迁移兼容性的组合记录为 skipped。
 
-旧模型文件若没有 OP 段，在第一次显式使用 `op_predictor.*` 网格时，会以该文件的原始设置补齐 OP 配置，再展开各 trial，因此性能侧网格不会改变未搜索的 OP 参数。只使用旧网格、且没有 OP 段时仍保持原共享行为。
+新 campaign 会先补齐 OP 默认配置；即使没有 OP 网格，也只预训练一个 OP 候选并在下游搜索中复用。旧写法把 `op_predictor.*` 放在 `grid` 中仍接受，新计划会自动拆成 OP 搜索维度。
 
-OP 搜索仍按整个模型的下游验证表现选参，不改为直接按 OP 测试误差挑选。不同 trial / 模型之间不会自动复用 OP checkpoint；单次模型训练内保持已有依赖复用规则。
+新 campaign 先按 OP 验证损失选择 OP 配置，再固定搜索 seed 的 OP checkpoint，按下游验证集 circuit-macro R² 搜索性能模型。两轮不是联合笛卡尔积。正式多 seed 训练固定两侧配置，但每个 seed 重新训练 OP 和下游，不复用搜索 seed 的权重。测试集不参与选参。旧 campaign 按保存的源代码和计划恢复，保留当时的搜索语义。
 
 ## 结果与续训
 

@@ -1,5 +1,7 @@
 # 端口级单电路实验
 
+**LASD v10/v11**：分别在 v7/v9 性能模型前使用同版本的 LASD OP 预测器，OP 预训练后冻结；多电路支持先按 OP 验证损失搜索，再固定 OP 搜索下游性能参数。[模型、独立配置与两轮搜索说明](../GRAPH_V10_V11_OP_LASD_pin.md)
+
 **OP 预测器独立配置**：依赖 OP 的配置新增 `op_predictor.model` / `op_predictor.training`，可独立设置 OP 的 SE/PE 层数、维度、学习率、batch size、轮数和早停；性能侧仍使用 `model` / `op_transfer`。宽 OP 另有 `op_predictor.width_decoder_pin`。新默认值保持原实验设置，旧配置仍兼容。[完整字段、网格与兼容说明](../../docs/OP_PREDICTOR_CONFIG_ZH.md)
 
 新增 LASD graph v8/v9：v7 多阶 Attention 统计 + v5 PE Hyper-Connection；v9 再加 v6 的残差和后 LayerNorm。配置、启动及结果说明见 [v8/v9 说明](../GRAPH_V8_V9_ATTENTION_POWERS_HC_pin.md)。

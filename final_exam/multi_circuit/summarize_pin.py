@@ -88,8 +88,27 @@ def export_pin(campaign):
     with lock_pin(campaign/'reports_pin/report_pin.lock'):
         record = read_pin(campaign/'campaign_pin.json')
         details, statuses, trials, bests, costs = [], [], [], [], []
+        op_trials, op_bests, conditional_skips = [], [], []
         reference_cohorts = {}
         for model in record['models']:
+            op_path = campaign/'selected_op_pin'/f'{model}.json'
+            if op_path.exists():
+                selected = read_pin(op_path)
+                op_bests.append(dict(model=model, trial=selected['trial'],
+                    validation_loss=selected['validation_loss'], selection=selected['selection'],
+                    config_path=str(op_path), checkpoint_sha256=selected['checkpoint_sha256']))
+            op_trial_path = campaign/'op_search_pin'/model/'trials_pin.json'
+            if op_trial_path.exists():
+                for trial in read_pin(op_trial_path):
+                    op_trials.append(dict(model=model, **trial))
+                    state = read_pin(campaign/'op_search_pin'/model/trial['trial']/'status_pin.json')
+                    stage_path = Path(state.get('training_output', ''))/'stages_pin.json'
+                    if state['status'] == 'complete' and stage_path.is_file():
+                        costs.extend({**stage, 'model': model, 'phase': 'op_search', 'trial': trial['trial']}
+                                     for stage in read_pin(stage_path))
+            skip_path = campaign/'search_pin'/model/'conditional_skipped_pin.json'
+            if skip_path.exists():
+                conditional_skips.extend(dict(model=model, **row) for row in read_pin(skip_path))
             path = campaign/'selected_pin'/f'{model}.json'
             if path.exists():
                 best = read_pin(path)
@@ -136,11 +155,13 @@ def export_pin(campaign):
         paired = paired_pin(details, record['protocol'].get('baseline', 'device_op_cascade_pin'))
         reportdir = campaign/'reports_pin'
         atomic_pin(reportdir/'summary_pin.json', dict(**summaries, SeedDetails=details, SearchTrials=trials,
+            OPSearchTrials=op_trials, OPBestConfigs=op_bests, ConditionalSkips=conditional_skips,
             BestConfigs=bests, TrainingCost=costs, RunStatus=statuses, PairedComparison=paired,
             protocol=record['protocol'], smoke=record['smoke'], source_digest=record['source_digest']))
         book = Workbook()
         book.remove(book.active)
         for title, rows in {**summaries, 'SeedDetails':details,'SearchTrials':trials,'BestConfigs':bests,
+                            'OPSearchTrials':op_trials,'OPBestConfigs':op_bests,'ConditionalSkips':conditional_skips,
                             'TrainingCost':costs,'RunStatus':statuses,'PairedComparison':paired}.items():
             sheet_pin(book, title, rows)
         sheet_pin(book, 'Protocol', [dict(setting=k, value=v) for k,v in record['protocol'].items()] + [

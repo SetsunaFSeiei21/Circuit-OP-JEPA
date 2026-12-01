@@ -1,5 +1,7 @@
 # final_exam 端口级第一阶段
 
+**LASD v10/v11**：分别在 v7/v9 性能模型前使用同版本的 LASD OP 预测器，OP 预训练后冻结；多电路支持先按 OP 验证损失搜索，再固定 OP 搜索下游性能参数。[模型、独立配置与两轮搜索说明](GRAPH_V10_V11_OP_LASD_pin.md)
+
 新增 LASD graph v8/v9：v7 多阶 Attention 统计 + v5 PE Hyper-Connection；v9 再加 v6 的残差和后 LayerNorm。配置、启动及结果说明见 [v8/v9 说明](GRAPH_V8_V9_ATTENTION_POWERS_HC_pin.md)。
 
 **Graph v7 多阶统计**：`lasd_graph_layer_headwise_detach_pin_v7` 在 v3 基础上统计 A…A^K，每阶独立 MLP 后求和，再送入原图/层 Encoder。`lasd_moe_pin.aggregation_distance` 默认2，1对应v3。原单电路脚本增加 `--graph-layer-detach-v7`；多电路模型配置和距离网格已提供。[完整定义、配置与启动](GRAPH_V7_ATTENTION_POWERS_pin.md)

@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from final_exam.multi_circuit.config_pin import (read_pin, atomic_pin, digest_pin, model_config_pin,
-                                                expand_grid_pin, init_model_pin)
+                                                expand_staged_grid_pin, init_model_pin)
 
 
 def snapshot_pin(destination):
@@ -72,12 +72,13 @@ def build_plan_pin(models, circuits, config_dir, protocol_path, seeds, search_se
     for model in models:
         config = model_config_pin(model,config_dir,protocol)
         if fixed:
-            trials,skipped = [dict(id='fixed_pin',parameters={},config=config)],[]
+            item = dict(config=config, trials=[dict(id='fixed_pin',parameters={},config=config)], skipped=[])
         else:
-            trials,skipped = expand_grid_pin(model,config,read_pin(Path(config_dir)/'search_spaces'/f'{model}.json'))
-        if len(trials)>protocol['max_trials_per_model']:
-            raise ValueError(f'{model}: grid exceeds max_trials_per_model; review the budget explicitly')
-        plan[model] = dict(config=config,trials=trials,skipped=skipped)
+            item = expand_staged_grid_pin(model,config,read_pin(Path(config_dir)/'search_spaces'/f'{model}.json'))
+        search_count = len(item['trials']) + len(item.get('op_search', {}).get('trials', []))
+        if search_count>protocol['max_trials_per_model']:
+            raise ValueError(f'{model}: OP + downstream grid exceeds max_trials_per_model; review the budget explicitly')
+        plan[model] = item
     return protocol,plan
 
 
@@ -201,9 +202,12 @@ def main(argv=None):
             atomic_pin(campaign/'campaign_pin.json',record)
             atomic_pin(campaign/'plan_pin.json',plan)
     counts={m:len(v['trials']) for m,v in plan.items()}
+    op_counts={m:len(v.get('op_search', {}).get('trials', [])) for m,v in plan.items()}
     print(json.dumps(dict(campaign=str(campaign),circuits=record['protocol']['dataset']['train_circuits'],
-        grid_trials=counts,search_seed=record['protocol']['search_seed'],formal_seeds=record['protocol']['seeds'],
-        total_search_runs=sum(counts.values()) if args.mode!='train' else 0,
+        grid_trials=counts,op_grid_trials=op_counts,
+        search_order='OP validation loss first; lock OP; downstream validation macro R2 second',
+        search_seed=record['protocol']['search_seed'],formal_seeds=record['protocol']['seeds'],
+        total_search_runs=sum(counts.values())+sum(op_counts.values()) if args.mode!='train' else 0,
         total_formal_runs=len(plan)*len(record['protocol']['seeds']) if args.mode!='search' else 0,
         max_concurrent_model_jobs=args.max_concurrent,smoke=record['smoke']),indent=2),flush=True)
     print('Storage:', json.dumps(record.get('storage', {'mode':'legacy_full'})), flush=True)

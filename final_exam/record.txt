@@ -537,3 +537,13 @@ K=1 的 v8 对齐 v5；K=1 的 v9 是 v5 加上述 LayerNorm，而不是没有 H
 --graph-layer-detach-v8-v9。旧默认模型、模型契约、HPC/实验日志及结果目录保持原义。
 checkpoint、配置、报告和 XLSX 记录阶数、HC 和归一化；复用逐阶 CSV 与断点续训。
 详见 GRAPH_V8_V9_ATTENTION_POWERS_HC_pin.md。
+
+
+十七、LASD v10/v11：OP 与性能双侧 LASD（2026-12-01）
+
+lasd_graph_layer_headwise_detach_pin_v10 = LASD-v7 OP predictor + 原 v7 性能模型。
+lasd_graph_layer_headwise_detach_pin_v11 = LASD-v9 OP predictor + 原 v9 性能模型。
+OP 复用 op_test 的器件级模型，监督训练后冻结；下游端口级模型读取预测 OP，两侧不共享权重。
+OP 独立配置 op_predictor.model/training/lasd，性能侧 model/op_transfer/lasd_moe_pin。
+多电路先按 OP 验证损失搜索 op_grid，再固定赢家搜索下游 grid；正式 seeds 重新训练两阶段。
+详细定义、启动和兼容说明：final_exam/GRAPH_V10_V11_OP_LASD_pin.md。

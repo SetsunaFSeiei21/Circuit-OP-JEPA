@@ -22,6 +22,14 @@ GRAPH_LAYER_V3_EXTENSION_MODELS_PIN = (
 GRAPH_LAYER_POWER_MODEL_PIN = 'lasd_graph_layer_headwise_detach_pin_v7'
 GRAPH_LAYER_POWER_HC_MODEL_PIN = 'lasd_graph_layer_headwise_detach_pin_v8'
 GRAPH_LAYER_POWER_HC_NORM_MODEL_PIN = 'lasd_graph_layer_headwise_detach_pin_v9'
+LASD_OP_VARIANTS_PIN = {
+    'lasd_graph_layer_headwise_detach_pin_v10': ('lasd_graph_layer_headwise_detach_pin_v7', 'op_device_lasd_v7'),
+    'lasd_graph_layer_headwise_detach_pin_v11': ('lasd_graph_layer_headwise_detach_pin_v9', 'op_device_lasd_v9'),
+}
+LASD_OP_PREDICTOR_NAMES_PIN = {
+    'op_device_lasd_v7': 'device_op_lasd_v7_predictor_pin',
+    'op_device_lasd_v9': 'device_op_lasd_v9_predictor_pin',
+}
 GRAPH_LAYER_POWER_HC_MODELS_PIN = (GRAPH_LAYER_POWER_HC_MODEL_PIN, GRAPH_LAYER_POWER_HC_NORM_MODEL_PIN)
 GRAPH_LAYER_POWER_MODELS_PIN = (GRAPH_LAYER_POWER_MODEL_PIN, *GRAPH_LAYER_POWER_HC_MODELS_PIN)
 PE_HYPER_LASD_MODELS_PIN = (*HYPER_LASD_MOE_MODELS_PIN, GRAPH_LAYER_V3_EXTENSION_MODELS_PIN[0],
@@ -33,7 +41,7 @@ GRAPH_LAYER_SCORE_DETACH_MODELS_PIN = (
 # Keep older model contracts and the original v1/v2/v3 tuple unchanged.
 GRAPH_LAYER_SHALLOW_DETACH_MODEL_PIN = 'lasd_graph_layer_headwise_detach_pin_v4'
 GRAPH_LAYER_LASD_MODELS_PIN = (GRAPH_LAYER_LASD_MODEL_PIN, *GRAPH_LAYER_SCORE_DETACH_MODELS_PIN,
-                             GRAPH_LAYER_SHALLOW_DETACH_MODEL_PIN)
+                             GRAPH_LAYER_SHALLOW_DETACH_MODEL_PIN, *LASD_OP_VARIANTS_PIN)
 LASD_MOE_MODELS_PIN = ('lasd_moe_pin', 'lasd_moe_detach_pin', *HEADWISE_LASD_MOE_MODELS_PIN,
                        *HYPER_LASD_MOE_MODELS_PIN, *RESIDUAL_HEADWISE_LASD_MOE_MODELS_PIN,
                        *GLOBAL_HEADWISE_LASD_MOE_MODELS_PIN, *GRAPH_LAYER_LASD_MODELS_PIN)
@@ -75,6 +83,13 @@ def lasd_moe_settings_pin(value=None):
 def lasd_moe_spec_pin(mode, value, model_config):
     if mode not in LASD_MOE_MODELS_PIN:
         return None
+    if mode in LASD_OP_VARIANTS_PIN:
+        downstream, predictor = LASD_OP_VARIANTS_PIN[mode]
+        spec = lasd_moe_spec_pin(downstream, value, model_config)
+        spec.update(mode=mode, downstream_variant=downstream,
+                    op_predictor=predictor, op_predictor_training='pretrain_then_freeze',
+                    op_predictor_config='op_predictor.model/training/lasd')
+        return spec
     options = lasd_moe_settings_pin(value)
     layers, heads = model_config['cross_layers'], model_config['heads']
     offset = model_config['encoder_layers'] - layers
@@ -247,6 +262,18 @@ def validate_lasd_moe_contract_pin(mode, spec, model_config=None, value=None):
         raise ValueError('Unknown LASD-MoE model')
     if not isinstance(spec, dict):
         raise ValueError('LASD-MoE requires an architecture contract')
+    if mode in LASD_OP_VARIANTS_PIN and model_config is None:
+        downstream, predictor = LASD_OP_VARIANTS_PIN[mode]
+        original = dict(spec)
+        for key in ('downstream_variant', 'op_predictor_training', 'op_predictor_config'):
+            original.pop(key, None)
+        original.update(mode=downstream, op_predictor='ordinary_frozen_device_op_predictor')
+        validate_lasd_moe_contract_pin(downstream, original, value=value)
+        if (spec.get('downstream_variant') != downstream or spec.get('op_predictor') != predictor
+                or spec.get('op_predictor_training') != 'pretrain_then_freeze'
+                or spec.get('op_predictor_config') != 'op_predictor.model/training/lasd'):
+            raise ValueError('LASD OP variant contract disagrees with predictor family')
+        return
     if model_config is None:
         model_config = dict(encoder_layers=spec.get('encoder_layers'),
             cross_layers=spec.get('fusion_layers'), heads=spec.get('heads'),

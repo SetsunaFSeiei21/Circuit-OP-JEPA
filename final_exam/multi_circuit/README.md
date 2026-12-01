@@ -1,5 +1,7 @@
 # 多电路联合训练（端口级）
 
+**LASD v10/v11**：分别在 v7/v9 性能模型前使用同版本的 LASD OP 预测器，OP 预训练后冻结；多电路支持先按 OP 验证损失搜索，再固定 OP 搜索下游性能参数。[模型、独立配置与两轮搜索说明](../GRAPH_V10_V11_OP_LASD_pin.md)
+
 **OP 预测器独立配置**：依赖 OP 的配置新增 `op_predictor.model` / `op_predictor.training`，可独立设置 OP 的 SE/PE 层数、维度、学习率、batch size、轮数和早停；性能侧仍使用 `model` / `op_transfer`。宽 OP 另有 `op_predictor.width_decoder_pin`。新默认值保持原实验设置，旧配置仍兼容。[完整字段、网格与兼容说明](../../docs/OP_PREDICTOR_CONFIG_ZH.md)
 
 新增 LASD graph v8/v9：v7 多阶 Attention 统计 + v5 PE Hyper-Connection；v9 再加 v6 的残差和后 LayerNorm。配置、启动及结果说明见 [v8/v9 说明](../GRAPH_V8_V9_ATTENTION_POWERS_HC_pin.md)。
@@ -36,7 +38,7 @@ MODE="all"
 MAX_CONCURRENT=2
 ```
 
-默认 MODELS 是全部八个 baseline 加 `device_op_cascade_pin`。每个模型默认四个候选点，因此默认一次提交包含 36 次搜索、45 次正式训练，依赖模型的 OP/teacher 阶段另计。先检查 dry-run 的预算。
+默认 MODELS 是全部八个 baseline 加 `device_op_cascade_pin`。搜索次数取决于每个模型的网格；含 OP 预测器的新 campaign 会分别计算 OP 候选与下游候选次数。以 dry-run 显示的两阶段预算及正式 seed 数为准，避免漏算 OP/teacher 训练。
 
 同一个数组任务负责一个模型的所有候选和正式 seeds，顺序执行；最多 `MAX_CONCURRENT` 个模型任务同时使用 GPU。每个试验启动独立 Python 子进程，结束后释放数据和模型内存。
 
@@ -81,7 +83,7 @@ login04 默认 `/share/software/anaconda3`，环境默认 `newbase`。账户、�
 }
 ```
 
-按笛卡尔积展开。拒绝未知字段、重复候选和未生效字段，例如 MLP 的 heads、ACCFormer 的 decoder_ffn_dim。维度不能整除 heads 或 PE 深度超过 encoder 深度的组合记为 skipped。其它架构约束在共享准备任务中检查，失败则模型数组不启动。每模型最大 trial 数由 `max_trials_per_model` 限制。
+每个阶段内按笛卡尔积展开。含 OP 预测器的模型可额外设置 `op_grid`，其中使用 `op_predictor.model.*` / `op_predictor.training.*`，v10/v11 还支持 `op_predictor.lasd.*`。先用 OP 验证损失选定 OP，再执行 `grid` 中的下游搜索；两阶段不做笛卡尔积。旧式 `grid` 中的 OP 字段在新建 campaign 时自动分离，已有 campaign 保持其保存的计划。拒绝未知字段、重复候选和未生效字段，例如 MLP 的 heads、ACCFormer 的 decoder_ffn_dim。维度不能整除 heads 或 PE 深度超过 encoder 深度的组合记为 skipped。其它架构约束在共享准备任务中检查，失败则模型数组不启动。每模型最大搜索次数由 `max_trials_per_model` 限制。
 
 MLP 网格默认搜索 `ffn_dim` 和学习率；XGBoost 默认搜索 eta 和 max_depth；其余 baseline 默认搜索 dim 和学习率。它们保留各自原生 readout，没有统一替换成同一个 decoder。
 
@@ -117,7 +119,7 @@ python final_exam/multi_circuit/launch_pin.py --init-model lasd_moe_headwise_det
 - CPU 仍需容纳 canonical 对象和数值表；这不是磁盘流式训练。14 个电路全量数据的主存需求需要在实际集群测量，10G 内存不适合默认大规模任务。可先用每电路 20000 或 smoke 检查。XGBoost 展平特征使用临时 memmap 表，拟合结束或 Python 异常后关闭并清理；可用 `JEPA_XGBOOST_TMPDIR` 指定计算节点本地 scratch。DMatrix 构造和训练仍消耗主存。
 - 数据 fingerprint 改为按样本流式哈希，**摘要与旧实现一致**；JSON 导出改为流式写，减少超大临时字符串。
 - 每次提交复制实际工作区源文件到不可写的 `source_pin/`，记录逐文件 SHA256、整体源码摘要和 Git commit。它包含尚未提交的本地源代码修改，不能仅用 commit 代替摘要。计算节点不需要 Git。worker 启动前验证 snapshot 和搜索计划，后续 pull 不影响已提交作业。
-- 不跨 trial/model 自动复用 OP/teacher，避免不同维度、预算、seed、preprocessing 的误用。单次模型训练内仍复用原有共享阶段；续训只复用严格身份验证通过的阶段。未完成任务的 teacher/OP checkpoint 保存在 shared_pin；lean 模式任务完整完成后释放阶段副本，最终模型保存推理所需权重。
+- 新 campaign 的同一模型下游搜索复用其已选 OP checkpoint，并校验架构、配置、seed、数据划分、预处理及权重摘要；不跨模型随意复用，也不向正式 seed 注入搜索权重。其它 OP/teacher 共享及续训沿用严格身份校验。未完成任务的 teacher/OP checkpoint 保存在 shared_pin；lean 模式保留 OP 搜索获胜 checkpoint，任务完整完成后清理冗余阶段副本，最终模型保存推理所需权重。
 
 ### 磁盘减负（新 campaign 默认开启）
 
@@ -136,7 +138,7 @@ python final_exam/multi_circuit/launch_pin.py --init-model lasd_moe_headwise_det
 
 搜索只物化 train/val 的特征缓存；请求 test/ood batch 会报错。测试数据的身份/标签参与完整性校验、存在于 canonical 文件中，但不会计算测试预测或用于选择配置。
 
-选参目标：每电路先对有定义的性能 R² 等权平均，再对所有指定电路等权平均，最大者胜出。常数目标、少于两个观测的 R² 保留 null、不补零；每个电路至少有一个可用验证指标，否则准备/选择失败。并列按 trial ID 固定排序，保证复现。XGBoost 每指标 booster 也按该指标的验证电路宏 R² 早停；没有可用验证 R² 的指标使用固定 boosting 轮数，不看 test。
+OP 选参使用既有归一化 OP 验证损失，最小者胜出。固定获胜 OP 后，下游选参目标为：每电路先对有定义的性能 R² 等权平均，再对所有指定电路等权平均，最大者胜出。常数目标、少于两个观测的 R² 保留 null、不补零；每个电路至少有一个可用验证指标，否则准备/选择失败。并列按 trial ID 固定排序，保证复现。XGBoost 每指标 booster 也按该指标的验证电路宏 R² 早停；没有可用验证 R² 的指标使用固定 boosting 轮数，不看 test。
 
 整个预定网格必须成功才锁定最佳配置，失败 trial 不静默丢弃。`selected_pin/<模型>.json` 保存完整获胜配置、候选 ID、验证分数、源码摘要。正式五 seed **从新初始化重新训练**，不从搜索权重 warm start。搜索 seed 与正式 seed 必须不同。
 
@@ -161,6 +163,8 @@ bash final_exam/multi_circuit/train_multi_pin.sh --campaign /绝对路径/result
 - `results_pin/<campaign>/data_pin/`：一次准备的 canonical 数据、manifest、preprocessing、schema。
 - `cache_pin/data/`：跨 campaign 共用的压缩数据缓存，内容哈希标识；数据文件硬链接到各 campaign。
 - `results_pin/<campaign>/search_pin/<模型>/<trial>/`：完整配置、status、各次 attempt。
+- `results_pin/<campaign>/op_search_pin/<模型>/<trial>/`：OP 候选的验证损失、历史与 checkpoint；lean 只保留获胜权重。
+- `results_pin/<campaign>/selected_op_pin/<模型>.json`：锁定的 OP 配置与 checkpoint 摘要。
 - `results_pin/<campaign>/selected_pin/<模型>.json`：锁定的配置。
 - `results_pin/<campaign>/training_pin/seed_<seed>_pin/<模型>/attempt_..._pin/training_pin/`：最终模型、历史、预测、报告；未完成任务另保留阶段 checkpoint。
 - `results_pin/<campaign>/reports_pin/summary_pin.xlsx` 和 `summary_pin.json`：统一统计。

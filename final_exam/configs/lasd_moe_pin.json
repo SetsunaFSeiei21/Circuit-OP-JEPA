@@ -103,6 +103,15 @@
       "patience": 10,
       "progress_every": 100,
       "torch_threads": 1
+    },
+    "lasd": {
+      "hidden_dim": 128,
+      "dropout": 0.0,
+      "score_chunk_size": 128,
+      "checkpoint_scores": true,
+      "hyper_connection_streams": 4,
+      "aggregation_distance": 2,
+      "diagnostic_samples": 0
     }
   }
 }

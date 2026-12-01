@@ -8,7 +8,7 @@ from device_jepa.training import state_digest
 from final_exam.lasd_moe_registry_pin import (
     HEADWISE_LASD_MOE_MODELS_PIN, HYPER_LASD_MOE_MODEL_PIN, HYPER_LASD_MOE_MODELS_PIN, LASD_MOE_MODELS_PIN,
     RESIDUAL_HEADWISE_LASD_MOE_MODELS_PIN, GLOBAL_HEADWISE_LASD_MOE_MODELS_PIN,
-    GRAPH_LAYER_LASD_MODELS_PIN, GRAPH_LAYER_LASD_DETACH_MODEL_PIN,
+    GRAPH_LAYER_LASD_MODELS_PIN, GRAPH_LAYER_LASD_DETACH_MODEL_PIN, LASD_OP_VARIANTS_PIN,
     lasd_moe_settings_pin, validate_lasd_moe_contract_pin,
 )
 from final_exam.models.attention_score_pin import AttentionScoreExtractorPin
@@ -140,7 +140,12 @@ def test_pe_encoder_taps_preserve_messages_rng_order_and_masks(inputs):
 @pytest.mark.parametrize('mode', LASD_MOE_MODELS_PIN)
 def test_model_gradients_replay_no_measured_op_and_one_final_decoder(inputs, mode):
     cfg, prep, support, batch = inputs
-    predictor = DeviceOPPredictorPin(cfg, prep, support)
+    if mode in LASD_OP_VARIANTS_PIN:
+        from final_exam.models.lasd_op_predictor_pin import LASDDeviceOPPredictorPin
+        predictor = LASDDeviceOPPredictorPin(LASD_OP_VARIANTS_PIN[mode][1], cfg, prep, support,
+                                            {'hidden_dim': 12, 'score_chunk_size': 3})
+    else:
+        predictor = DeviceOPPredictorPin(cfg, prep, support)
     before = state_digest(predictor)
     model = LASDMoEModelPin(mode, cfg, prep, predictor,
                            {'hidden_dim': 12, 'score_chunk_size': 3}).train()

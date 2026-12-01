@@ -16,6 +16,27 @@ class LASDMoELauncherPinTests(StagedGateLauncherPinTests):
     CONFIG_NAME = 'lasd_moe_pin.json'
     RUN_TAG = '_lasd_moe_'
 
+    def test_v10_v11_presets_keep_circuits_seeds_and_dry_run(self):
+        script, _, environment, _ = self.fixture('exit 99')
+        script.write_text(script.read_text().replace(
+            'CIRCUITS=(two_stage_folded_opamp)', 'CIRCUITS=(Opamp1 two_stage_folded_opamp)'
+        ).replace('SEEDS=(17 29 43)', 'SEEDS=(29)'))
+        before = sorted(str(p) for p in self.root.rglob('*'))
+        for preset, versions in [('v10', [10]), ('v11', [11]), ('v10-v11', [10, 11])]:
+            with self.subTest(preset=preset):
+                args = ['bash', str(script), '--graph-layer-detach-'+preset, '--dry-run']
+                commands = [shlex.split(line) for line in subprocess.check_output(
+                    args, env=environment, text=True).splitlines()]
+                self.assertEqual([cmd[cmd.index('--circuit')+1] for cmd in commands],
+                                 ['Opamp1', 'two_stage_folded_opamp'])
+                for cmd in commands:
+                    self.assertEqual(cmd[cmd.index('--models')+1:cmd.index('--seeds')],
+                                     [f'lasd_graph_layer_headwise_detach_pin_v{v}' for v in versions])
+                    self.assertEqual(cmd[cmd.index('--seeds')+1:cmd.index('--device')], ['29'])
+                self.assertEqual(before, sorted(str(p) for p in self.root.rglob('*')))
+                self.assertEqual(subprocess.run([*args, '--graph-layer-detach-v9'], env=environment,
+                                               capture_output=True).returncode, 2)
+
     def test_v8_v9_presets_preserve_settings_and_share_the_existing_launcher(self):
         script, _, environment, _ = self.fixture('exit 99')
         script.write_text(script.read_text().replace(

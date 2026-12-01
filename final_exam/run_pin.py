@@ -27,7 +27,9 @@ from final_exam.shared_decoder_registry_pin import (
     SHARED_DECODER_MODELS_PIN, shared_decoder_settings_pin, shared_decoder_spec_pin,
 )
 from final_exam.lasd_registry_pin import ALL_LASD_MODELS_PIN as LASD_MODELS_PIN, lasd_settings_pin
-from final_exam.lasd_moe_registry_pin import LASD_MOE_MODELS_PIN, lasd_moe_settings_pin
+from final_exam.lasd_moe_registry_pin import (
+    LASD_MOE_MODELS_PIN, LASD_OP_VARIANTS_PIN, LASD_OP_PREDICTOR_NAMES_PIN, lasd_moe_settings_pin,
+)
 # Resolve the lightweight reporting dependencies before importing raw data or
 # training. A late import can mix a newly pulled reporter with an old registry
 # already cached by a long-running process. Keep this callable for the whole run.
@@ -55,7 +57,7 @@ RESUMABLE_GATE_MODELS_PIN = ALL_STAGED_GATE_MODELS_PIN + VERSIONED_JOINT_GATE_MO
 RESUMABLE_MODELS_PIN = RESUMABLE_GATE_MODELS_PIN + WIDTH_MODELS_PIN + LASD_MOE_MODELS_PIN
 RECOVERABLE_STAGES_PIN = frozenset(RESUMABLE_MODELS_PIN + (WIDTH_PREDICTOR_PIN,
     'device_op_predictor_pin', 'design_op_oracle_pin', 'device_op_distill_encoder_pin',
-    'device_op_distill_readout_pin', 'device_op_supervised_readout_pin'))
+    'device_op_distill_readout_pin', 'device_op_supervised_readout_pin') + tuple(LASD_OP_PREDICTOR_NAMES_PIN.values()))
 MODEL_NAMES_PIN += ALL_GATE_MODELS_PIN + WIDTH_MODELS_PIN + LASD_MOE_MODELS_PIN
 CASCADE_MODELS_PIN = frozenset({'predicted_op_pin', 'student_predicted_op_pin', 'student_predicted_op_distill_pin'})
 REFERENCES_PIN = frozenset({'op_oracle_pin', 'design_op_oracle_pin',
@@ -65,6 +67,40 @@ REFERENCES_PIN = frozenset({'op_oracle_pin', 'design_op_oracle_pin',
 def _pin_name(name):
     """Keep registered version suffixes verbatim in checkpoints/logs/stage IDs."""
     return name if name.endswith('_pin') or name in MODEL_NAMES_PIN else name + '_pin'
+
+
+def op_predictor_name_pin(mode):
+    """Stage identity for the OP prerequisite; None means no OP pretraining."""
+    if mode in LASD_OP_VARIANTS_PIN:
+        return LASD_OP_PREDICTOR_NAMES_PIN[LASD_OP_VARIANTS_PIN[mode][1]]
+    if mode == 'width_decoder_op_pin':
+        return WIDTH_PREDICTOR_PIN
+    if mode in CASCADE_MODELS_PIN:
+        return 'op_predictor_pin'
+    if mode == 'deepgen_op_pretrained_pin':
+        return 'deepgen_op_predictor_pin'
+    if mode in (set(ALL_GATE_MODELS_PIN) - {'device_op_gate_only_base_pin'}) | set(WIDTH_MODELS_PIN) | set(LASD_MOE_MODELS_PIN):
+        return 'device_op_predictor_pin'
+    return None
+
+
+def resolved_op_predictor_pin(config, predictor_name):
+    """Complete OP settings, independent of subsequent downstream grid changes.
+
+    ``config`` must already be the resolved OP-stage config, as saved in its
+    checkpoint. Only fields consumed by OP training enter this identity.
+    """
+    from experiments.op_transfer.engine import settings
+    from experiments.op_transfer.predictor_config import OP_TRAINING_KEYS
+    options = settings(config)
+    result = dict(model=copy.deepcopy(config['model']), training={
+        key: options['epochs']['op_predictor'] if key == 'epochs' else options[key]
+        for key in sorted(OP_TRAINING_KEYS)})
+    if predictor_name in LASD_OP_PREDICTOR_NAMES_PIN.values():
+        result['lasd'] = lasd_moe_settings_pin(config.get('op_predictor', {}).get('lasd'))
+    if predictor_name == WIDTH_PREDICTOR_PIN:
+        result['width_decoder_pin'] = width_settings_pin(config.get('width_decoder_pin'), config['model'])
+    return result
 
 
 def validate_request_pin(config, models, seeds, device, smoke=False, *, gate_config_version=None, joint=False):
@@ -152,11 +188,12 @@ def effective_config_pin(config, mode, seed):
     value = copy.deepcopy(config)
     key = 'zerosim_supervised_pin' if mode in (CASCADE_MODELS_PIN | REFERENCES_PIN | set(ALL_GATE_MODELS_PIN)
         | set(WIDTH_MODELS_PIN) | set(LASD_MOE_MODELS_PIN)
-        | {WIDTH_PREDICTOR_PIN, 'op_predictor', 'op_predictor_pin', 'device_op_predictor_pin'}) else mode
+        | {WIDTH_PREDICTOR_PIN, 'op_predictor', 'op_predictor_pin', 'device_op_predictor_pin'}
+        | set(LASD_OP_PREDICTOR_NAMES_PIN.values())) else mode
     override = value.get('final_exam_pin', {}).get('model_overrides', {}).get(key, {})
     value['model'].update(override)
     value.setdefault('training', {})['seed'] = seed
-    if mode in {WIDTH_PREDICTOR_PIN, 'op_predictor', 'op_predictor_pin', 'device_op_predictor_pin'}:
+    if mode in {WIDTH_PREDICTOR_PIN, 'op_predictor', 'op_predictor_pin', 'device_op_predictor_pin'} | set(LASD_OP_PREDICTOR_NAMES_PIN.values()):
         from experiments.op_transfer.predictor_config import predictor_config
         value = predictor_config(value)
     return value
@@ -260,6 +297,8 @@ def save_checkpoint_pin(directory, model, ctx, mode, seed, dependencies, options
         payload['input_contract_pin'] = {**gate_contract_pin(mode), **_gate_metadata_pin(model)}
     if mode in WIDTH_MODELS_PIN or mode in LASD_MOE_MODELS_PIN:
         payload['input_contract_pin'] = model.architecture_contract
+    if hasattr(model, '_op_pretraining_metadata_pin'):
+        payload['op_pretraining'] = copy.deepcopy(model._op_pretraining_metadata_pin)
     atomic_torch_save(directory / 'checkpoint_pin.pt', payload)
     atomic_json(directory / 'config_pin.json', config)
     atomic_json(directory / 'dependencies_pin.json', dict(stage_ids=dependencies))
@@ -307,7 +346,8 @@ def _revision():
 
 def run_experiment_pin(data_path, config_path, output, models, seeds, device, *, log_dir=None,
                    manifest_path=None, smoke=False, resume_from=None, joint=False, evaluation_split='test',
-                   preprocessing_path=None, compact_stage_checkpoints=False):
+                   preprocessing_path=None, compact_stage_checkpoints=False,
+                   op_pretrain_only=False, pretrained_op_checkpoint=None):
     import torch
     from device_jepa.data import load_dataset, build_manifest, verify_manifest, dataset_fingerprint
     from device_jepa.resident import require_device
@@ -324,6 +364,7 @@ def run_experiment_pin(data_path, config_path, output, models, seeds, device, *,
     from final_exam.models.op_gate_pin import DeviceOPPredictorPin, DeviceOPGateModelPin
     from final_exam.models.width_decoder_pin import WidthDeviceOPPredictorPin, WidthDecoderModelPin
     from final_exam.models.lasd_moe_pin import LASDMoEModelPin
+    from final_exam.models.lasd_op_predictor_pin import LASDDeviceOPPredictorPin
     from final_exam.models.staged_op_gate_pin import StagedOPGateModelPin, StagedOPEncoderDistillationPin
     from final_exam.op_gate_data_pin import prepare_device_predictions_pin, build_shuffle_bank_pin
     from final_exam.stage_resume_pin import (validate_source_pin, validate_data_pin,
@@ -332,6 +373,10 @@ def run_experiment_pin(data_path, config_path, output, models, seeds, device, *,
 
     if evaluation_split not in ('val', 'test') or (not joint and evaluation_split != 'test'):
         raise ValueError('Only joint searches can select validation-only evaluation')
+    if (op_pretrain_only or pretrained_op_checkpoint is not None) and (not joint or evaluation_split != 'val'):
+        raise ValueError('OP search/reuse is validation-only; formal seeds must retrain OP from scratch')
+    if op_pretrain_only and pretrained_op_checkpoint is not None:
+        raise ValueError('OP search must fit its own candidate, not reuse an OP checkpoint')
     if joint:
         from final_exam.multi_circuit.context_pin import MultiCircuitContextPin
         from final_exam.multi_circuit.metrics_pin import evaluate_joint_pin, negative_macro_r2_pin
@@ -352,6 +397,9 @@ def run_experiment_pin(data_path, config_path, output, models, seeds, device, *,
         source_gate_version = next((v for v in ('v7', 'v6', 'v5', 'v4', 'v3', 'v2') if v in source_versions), None)
     config, models = validate_request_pin(json.loads(Path(config_path).read_text()), models, seeds, device, smoke,
                                          gate_config_version=source_gate_version, joint=joint)
+    if op_pretrain_only or pretrained_op_checkpoint is not None:
+        if len(models) != 1 or len(seeds) != 1 or op_predictor_name_pin(models[0]) is None:
+            raise ValueError('OP search/reuse requires one OP-dependent model and one search seed')
     logs = Path(log_dir).resolve() if log_dir else output / 'logs_pin'
     resume_source, source_run, saved_preprocessing, source_cohort, source_manifest = (None,) * 5
     if resume_from is not None:
@@ -426,6 +474,10 @@ def run_experiment_pin(data_path, config_path, output, models, seeds, device, *,
                torch_version=str(torch.__version__), started_unix=time.time(), smoke=smoke,
                budget_policy=('equal base downstream maxima; staged gates add op_transfer.epochs.gate; '
                               'prerequisite costs separate and deduplicated; XGBoost uses rounds'))
+    if op_pretrain_only:
+        run['op_pretrain_only'] = True
+    if pretrained_op_checkpoint is not None:
+        run['pretrained_op_checkpoint'] = str(Path(pretrained_op_checkpoint).resolve())
     if resume_source:
         run['resume'] = dict(source_training_output=str(resume_source), source_code_commit=source_run.get('code_commit'),
                              source_status=source_run.get('status'), source_unchanged=True,
@@ -438,6 +490,7 @@ def run_experiment_pin(data_path, config_path, output, models, seeds, device, *,
     if saved_preprocessing is None and preprocessing_path is not None:
         saved_preprocessing = json.loads(Path(preprocessing_path).read_text())
     results, stages = [], []
+    op_pretraining = None
     try:
         with log_to(logs / 'experiment_pin.log'):
             try:
@@ -458,6 +511,7 @@ def run_experiment_pin(data_path, config_path, output, models, seeds, device, *,
                     # One cache per frozen predictor in this seed. Keep both
                     # families distinct and activate the right one for each run.
                     prediction_caches = {}
+                    selected_op_digest = None
 
                     def save(model, mode, deps, model_cfg, kind='op_transfer', shared_stage=False):
                         mode = _pin_name(mode)
@@ -480,6 +534,8 @@ def run_experiment_pin(data_path, config_path, output, models, seeds, device, *,
                                 resume_args = {}
                                 if joint or (set(models) & set(RESUMABLE_MODELS_PIN) and name in RECOVERABLE_STAGES_PIN):
                                     identity = copy.deepcopy(stage_identity)
+                                    if selected_op_digest is not None:
+                                        identity['selected_op_state_digest'] = selected_op_digest
                                     if name in WIDTH_MODELS_PIN or name == WIDTH_PREDICTOR_PIN:
                                         identity['width_architecture'] = (model.head.architecture_contract
                                             if name == WIDTH_PREDICTOR_PIN else model.architecture_contract)
@@ -518,14 +574,64 @@ def run_experiment_pin(data_path, config_path, output, models, seeds, device, *,
                             engine.export_summary(output, results, stages, artifact_suffix='_pin')
                         return model, cost['stage_id']
 
+                    def fit_predictor(model, name, cfg, *, kind='op_transfer'):
+                        """Train a prerequisite or reuse the search-seed OP winner only."""
+                        from final_exam.models.op_transfer_pin import describe_model_pin
+                        import math
+                        nonlocal selected_op_digest
+                        name = _pin_name(name)
+                        resolved = resolved_op_predictor_pin(cfg, name)
+                        if pretrained_op_checkpoint is None:
+                            model, dep = stage(model, name, 'op_predictor', cfg, op_objective_pin,
+                                               op=True, log_name='shared_pin/' + name)
+                            cost = stages[-1]
+                            metadata = dict(predictor_name=name, resolved_op_predictor=resolved,
+                                score=float(cost['selection']['best_value']),
+                                selection_objective='validation_normalized_op_field_equal_mse',
+                                cost=copy.deepcopy(cost), state_digest=state_digest(model),
+                                search_stage=bool(op_pretrain_only))
+                        else:
+                            path = Path(pretrained_op_checkpoint).resolve()
+                            saved = torch.load(path, map_location='cpu', weights_only=True)
+                            metadata = saved.get('op_pretraining')
+                            if (saved.get('format') != 'final_exam_pin_v1' or saved.get('kind') != kind
+                                    or saved.get('mode') != name or saved.get('seed') != seed
+                                    or saved.get('manifest') != ctx.full_manifest
+                                    or saved.get('selected_sample_ids') != ctx.selection
+                                    or saved.get('preprocessing') != ctx.prep):
+                                raise ValueError('OP checkpoint family, seed, dataset, split or preprocessing mismatch')
+                            if (not isinstance(metadata, dict) or metadata.get('predictor_name') != name
+                                    or metadata.get('resolved_op_predictor') != resolved
+                                    or metadata.get('search_stage') is not True
+                                    or metadata.get('selection_objective') != 'validation_normalized_op_field_equal_mse'
+                                    or type(metadata.get('score')) not in (float, int)
+                                    or not math.isfinite(metadata['score'])):
+                                raise ValueError('OP checkpoint search settings or validation selection mismatch')
+                            if kind == 'op_transfer' and saved.get('recipe') != describe_model_pin(model):
+                                raise ValueError('OP checkpoint recipe differs from the requested predictor')
+                            if kind == 'deepgen_op_predictor' and saved.get('support') != model.support_metadata:
+                                raise ValueError('OP checkpoint training support differs')
+                            model.load_state_dict(saved['state_dict'], strict=True)
+                            if metadata.get('state_digest') != state_digest(model):
+                                raise ValueError('OP checkpoint weights disagree with their recorded digest')
+                            selected_op_digest = metadata['state_digest']
+                            dep = f'seed_{seed}_pin/{name}'
+                            stages.append(dict(stage_id=dep, seed=seed, epochs=0, planned_epochs=0,
+                                optimizer_steps=0, examples_seen=0, seconds=0.,
+                                parameters=sum(p.numel() for p in model.parameters()), trainable_parameters=0,
+                                selection=copy.deepcopy(metadata['cost']['selection']),
+                                reused_op_checkpoint=str(path), reuse='selected_op_search_seed_only'))
+                            print(f'Reusing selected OP checkpoint: {path}', flush=True)
+                        model._op_pretraining_metadata_pin = copy.deepcopy(metadata)
+                        return model, dep
+
                     def predictor():
                         if 'op_predictor' not in shared:
                             cfg = effective_config_pin(config, 'op_predictor', seed)
                             seed_everything(seed, engine.settings(cfg)['torch_threads'])
                             model = OPPredictorPin(design_encoder_pin(cfg['model'], ctx.prep), ctx.prep,
                                                 fit_op_support_pin(ctx.rows['train'], ctx.prep)).to(device)
-                            model, dep = stage(model, 'op_predictor', 'op_predictor', cfg, op_objective_pin,
-                                               op=True, log_name='shared_pin/op_predictor')
+                            model, dep = fit_predictor(model, 'op_predictor', cfg)
                             shared['op_predictor'] = freeze(model)
                             dependencies['op_predictor'] = [dep]
                             save(model, 'op_predictor', [dep], cfg, shared_stage=True)
@@ -545,17 +651,21 @@ def run_experiment_pin(data_path, config_path, output, models, seeds, device, *,
                             save(model, mode, [dep], cfg, shared_stage=True)
                         return shared[mode]
 
-                    def device_predictor(wide=False):
-                        name = WIDTH_PREDICTOR_PIN if wide else 'device_op_predictor_pin'
+                    def device_predictor(wide=False, *, lasd_variant=None):
+                        name = (LASD_OP_PREDICTOR_NAMES_PIN[lasd_variant] if lasd_variant else
+                                WIDTH_PREDICTOR_PIN if wide else 'device_op_predictor_pin')
                         if name not in shared:
                             cfg = effective_config_pin(config, name, seed)
                             seed_everything(seed, engine.settings(cfg)['torch_threads'])
-                            cls = WidthDeviceOPPredictorPin if wide else DeviceOPPredictorPin
-                            extra = {'width_config': cfg['width_decoder_pin']} if wide else {}
-                            model = cls(cfg['model'], ctx.prep,
-                                fit_op_support_pin(ctx.rows['train'], ctx.prep), **extra).to(device)
-                            model, dep = stage(model, name, 'op_predictor', cfg, op_objective_pin,
-                                               op=True, log_name='shared_pin/' + name)
+                            support = fit_op_support_pin(ctx.rows['train'], ctx.prep)
+                            if lasd_variant:
+                                model = LASDDeviceOPPredictorPin(lasd_variant, cfg['model'], ctx.prep,
+                                    support, cfg.get('op_predictor', {}).get('lasd')).to(device)
+                            else:
+                                cls = WidthDeviceOPPredictorPin if wide else DeviceOPPredictorPin
+                                extra = {'width_config': cfg['width_decoder_pin']} if wide else {}
+                                model = cls(cfg['model'], ctx.prep, support, **extra).to(device)
+                            model, dep = fit_predictor(model, name, cfg)
                             shared[name] = freeze(model)
                             dependencies[name] = [dep]
                             save(model, name, [dep], cfg, shared_stage=True)
@@ -567,7 +677,8 @@ def run_experiment_pin(data_path, config_path, output, models, seeds, device, *,
                             prediction_caches[name] = (ctx.device_prediction_digest_pin, ctx.device_predictions_pin)
                             if device.type == 'cuda':
                                 torch.cuda.synchronize(device)
-                            cache_id = f'seed_{seed}_pin/' + ('frozen_width_device_op_cache_pin' if wide else 'frozen_device_op_cache_pin')
+                            cache_id = f'seed_{seed}_pin/' + (f'frozen_{name}_cache_pin' if lasd_variant else
+                                'frozen_width_device_op_cache_pin' if wide else 'frozen_device_op_cache_pin')
                             cache_cost = dict(stage_id=cache_id, seed=seed, epochs=0, planned_epochs=0,
                                 optimizer_steps=0, examples_seen=0 if joint else sum(len(ctx.rows[s]) for s in ('train','val','test')),
                                 seconds=time.perf_counter()-started, parameters=sum(p.numel() for p in model.parameters()),
@@ -580,6 +691,19 @@ def run_experiment_pin(data_path, config_path, output, models, seeds, device, *,
                             dependencies[name].append(cache_id)
                             atomic_json(ctx.output / 'shared_pin' / name / 'prediction_cache_pin.json', cache_cost)
                         ctx.device_prediction_digest_pin, ctx.device_predictions_pin = prediction_caches[name]
+                        return shared[name]
+
+                    def deepgen_predictor():
+                        name = 'deepgen_op_predictor_pin'
+                        if name not in shared:
+                            from experiments.op_transfer.predictor_config import predictor_config
+                            cfg = predictor_config(effective_config_pin(config, 'deepgen_op_pretrained_pin', seed))
+                            seed_everything(seed, engine.settings(cfg)['torch_threads'])
+                            model = OPPredictorPin(build_encoder_pin('deepgen_supervised_pin', cfg['model'], ctx.prep),
+                                ctx.prep, fit_op_support_pin(ctx.rows['train'], ctx.prep), encoder_name='deepgen_supervised_pin').to(device)
+                            model, dep = fit_predictor(model, name, cfg, kind='deepgen_op_predictor')
+                            shared[name], dependencies[name] = model, [dep]
+                            save(model, name, [dep], cfg, 'deepgen_op_predictor', True)
                         return shared[name]
 
                     def shuffle_bank():
@@ -676,6 +800,21 @@ def run_experiment_pin(data_path, config_path, output, models, seeds, device, *,
                     for mode in models:
                         print(f'=== {circuit} seed={seed} model={mode} ===', flush=True)
                         cfg = effective_config_pin(config, mode, seed)
+                        if op_pretrain_only:
+                            name = op_predictor_name_pin(mode)
+                            if name == 'op_predictor_pin':
+                                op_model = predictor()
+                            elif name == 'deepgen_op_predictor_pin':
+                                op_model = deepgen_predictor()
+                            else:
+                                variant = LASD_OP_VARIANTS_PIN.get(mode, (None, None))[1]
+                                op_model = device_predictor(mode == 'width_decoder_op_pin', lasd_variant=variant)
+                            metadata = op_model._op_pretraining_metadata_pin
+                            op_pretraining = dict(metadata,
+                                checkpoint=str((ctx.output / 'shared_pin' / name / 'checkpoint_pin.pt').resolve()))
+                            atomic_json(output / 'op_pretraining_pin.json', op_pretraining)
+                            print(f'OP validation loss: {metadata["score"]:.8g}; checkpoint: {op_pretraining["checkpoint"]}', flush=True)
+                            continue
                         seed_everything(seed, options['torch_threads'])
                         directory = ctx.output / mode
                         kind, deps = 'baseline', []
@@ -700,9 +839,11 @@ def run_experiment_pin(data_path, config_path, output, models, seeds, device, *,
                         elif mode in LASD_MOE_MODELS_PIN:
                             from final_exam.lasd_moe_diagnostics_pin import EncoderGradientNormsPin
                             kind = 'op_transfer'
-                            op_model = device_predictor(False)
+                            op_variant = LASD_OP_VARIANTS_PIN.get(mode, (None, None))[1]
+                            predictor_name = op_predictor_name_pin(mode)
+                            op_model = device_predictor(False, lasd_variant=op_variant)
                             predictor_digest = state_digest(op_model)
-                            deps = dependencies['device_op_predictor_pin'][:]
+                            deps = dependencies[predictor_name][:]
                             seed_everything(seed, options['torch_threads'])
                             model = LASDMoEModelPin(mode, cfg['model'], ctx.prep, op_model,
                                                    cfg['lasd_moe_pin']).to(device)
@@ -718,7 +859,7 @@ def run_experiment_pin(data_path, config_path, output, models, seeds, device, *,
                                 architecture=model.architecture_contract,
                                 initial_encoder_digest=initial_encoder, initial_model_digest=initial_model,
                                 predictor_digest=predictor_digest,
-                                predictor_checkpoint='../shared_pin/device_op_predictor_pin/checkpoint_pin.pt'))
+                                predictor_checkpoint=f'../shared_pin/{predictor_name}/checkpoint_pin.pt'))
                         elif mode in WIDTH_MODELS_PIN:
                             kind = 'op_transfer'
                             wide = mode == 'width_decoder_op_pin'
@@ -906,15 +1047,8 @@ def run_experiment_pin(data_path, config_path, output, models, seeds, device, *,
                                 raise AssertionError('Frozen OP predictor changed')
                         else:
                             if mode == 'deepgen_op_pretrained_pin':
-                                from experiments.op_transfer.predictor_config import predictor_config
-                                op_cfg = predictor_config(cfg)
-                                seed_everything(seed, engine.settings(op_cfg)['torch_threads'])
-                                op_model = OPPredictorPin(build_encoder_pin('deepgen_supervised_pin', op_cfg['model'], ctx.prep),
-                                    ctx.prep, fit_op_support_pin(ctx.rows['train'], ctx.prep), encoder_name='deepgen_supervised_pin').to(device)
-                                op_model, dep = stage(op_model, 'deepgen_op_predictor', 'op_predictor', op_cfg,
-                                    op_objective_pin, op=True, log_name='shared_pin/deepgen_op_predictor')
-                                deps.append(dep)
-                                save(op_model, 'deepgen_op_predictor', deps, op_cfg, 'deepgen_op_predictor', True)
+                                op_model = deepgen_predictor()
+                                deps.extend(dependencies['deepgen_op_predictor_pin'])
                                 seed_everything(seed, options['torch_threads'])
                                 model = build_model_pin('deepgen_supervised_pin', cfg['model'], ctx.prep).to(device)
                                 model.encoder = copy.deepcopy(op_model.encoder)
@@ -1004,7 +1138,10 @@ def run_experiment_pin(data_path, config_path, output, models, seeds, device, *,
             run['elapsed_seconds'] = time.time()-run['started_unix']
             atomic_json(output / 'run_pin.json', run)
         raise
-    return dict(output=str(output), results=results, stages=stages)
+    result = dict(output=str(output), results=results, stages=stages)
+    if op_pretraining is not None:
+        result['op_pretraining'] = op_pretraining
+    return result
 
 
 def main(argv=None):

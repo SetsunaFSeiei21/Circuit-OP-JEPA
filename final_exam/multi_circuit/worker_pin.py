@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 from contextlib import contextmanager, nullcontext
-from final_exam.multi_circuit.config_pin import atomic_pin, read_pin, digest_pin
+from final_exam.multi_circuit.config_pin import atomic_pin, read_pin, digest_pin, with_selected_op_pin
 
 
 def lean_storage_pin(record):
@@ -52,6 +52,32 @@ def compact_search_pin(campaign, model, plan):
     best = min(completed, key=lambda row: (-row[0], row[1]))[1]
     for _, trial, root in completed:
         compact_completed_task_pin(campaign, root, keep_final=(trial == best))
+
+
+def compact_op_search_pin(campaign, model, plan):
+    from final_exam.multi_circuit.retention_pin import compact_completed_op_task_pin
+    completed = []
+    for trial in plan['op_search']['trials']:
+        root = campaign/'op_search_pin'/model/trial['id']
+        path = root/'status_pin.json'
+        if path.exists():
+            state = read_pin(path)
+            score = state.get('op_val_loss')
+            if state.get('status') == 'complete' and isinstance(score, (int, float)) and math.isfinite(score):
+                completed.append((score, trial['id'], root))
+    if completed:
+        best = min(completed, key=lambda item: (item[0], item[1]))[1]
+        for _, trial, root in completed:
+            compact_completed_op_task_pin(campaign, root, keep_checkpoint=(trial == best))
+
+
+def checkpoint_digest_pin(path):
+    import hashlib
+    result = hashlib.sha256()
+    with Path(path).open('rb') as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
+            result.update(block)
+    return result.hexdigest()
 
 
 @contextmanager
@@ -106,8 +132,18 @@ def prepare_pin(campaign):
         plan = read_pin(campaign/'plan_pin.json')
         # Fail all bad architecture/settings before any long model job starts.
         for model, item in plan.items():
-            for trial in item['trials']:
+            op_trials = item.get('op_search', {}).get('trials', [])
+            for trial in op_trials:
                 validate_request_pin(trial['config'], [model], [record['protocol']['search_seed']],
+                                     'cpu', record['smoke'], joint=True)
+            for trial in item['trials']:
+                config = trial['config']
+                if op_trials:
+                    candidates = [with_selected_op_pin(model, trial, t['config']['op_predictor']) for t in op_trials]
+                    config = next((c for c in candidates if c is not None), None)
+                    if config is None:  # Conditional DeepGEN mismatch, recorded after OP selection.
+                        continue
+                validate_request_pin(config, [model], [record['protocol']['search_seed']],
                                      'cpu', record['smoke'], joint=True)
         cfg = copy.deepcopy(next(iter(plan.values()))['config'])
         cfg['model']['max_devices'] = max(t['config']['model']['max_devices'] for v in plan.values() for t in v['trials'])
@@ -170,6 +206,8 @@ def fit_task_pin(task_path):
     campaign = Path(task['campaign'])
     record = verify_snapshot_pin(campaign)
     verify_shared_pin(campaign)
+    if task.get('pretrained_op_checkpoint') and checkpoint_digest_pin(task['pretrained_op_checkpoint']) != task['pretrained_op_sha256']:
+        raise ValueError('Selected OP checkpoint changed before downstream training')
     from final_exam.run_pin import run_experiment_pin
     with metadata_storage_pin(campaign, record):
         run_experiment_pin(canonical_path_pin(campaign), task['config'], task['output'],
@@ -177,21 +215,33 @@ def fit_task_pin(task_path):
             manifest_path=campaign/'data_pin/manifest_pin.json', smoke=record['smoke'],
             resume_from=task['resume_from'], joint=True, evaluation_split=task['split'],
             preprocessing_path=campaign/'data_pin/preprocessing_pin.json',
-            compact_stage_checkpoints=lean_storage_pin(record))
+            compact_stage_checkpoints=lean_storage_pin(record),
+            op_pretrain_only=task.get('op_pretrain_only', False),
+            pretrained_op_checkpoint=task.get('pretrained_op_checkpoint'))
 
 
-def run_task_pin(campaign, model, seed, config, root, split):
+def run_task_pin(campaign, model, seed, config, root, split, *,
+                 op_pretrain_only=False, pretrained_op_checkpoint=None):
     record = read_pin(campaign/'campaign_pin.json')
     ready = verify_shared_pin(campaign)
-    identity = digest_pin(dict(config=config, seed=seed, model=model, split=split,
-        source=record['source_digest'], cohort=digest_pin(ready), smoke=record['smoke']))
+    identity_value = dict(config=config, seed=seed, model=model, split=split,
+        source=record['source_digest'], cohort=digest_pin(ready), smoke=record['smoke'])
+    if op_pretrain_only:
+        if split != 'val' or pretrained_op_checkpoint is not None:
+            raise ValueError('OP search is validation-only and cannot inject an OP checkpoint')
+        identity_value['task_kind'] = 'op_pretraining'
+    if pretrained_op_checkpoint is not None:
+        if split != 'val':
+            raise ValueError('Formal seeds must retrain OP; search checkpoints cannot be injected')
+        identity_value['pretrained_op_sha256'] = checkpoint_digest_pin(pretrained_op_checkpoint)
+    identity = digest_pin(identity_value)
     status_path = root/'status_pin.json'
     with lock_pin(root/'task_pin.lock'):
         status = read_pin(status_path) if status_path.exists() else dict(identity=identity, attempts=[])
         if status['identity'] != identity:
             raise ValueError('Task config/cohort/code changed; use a new campaign')
         if status.get('status') == 'complete':
-            if not Path(status['report']).is_file() or not Path(status['predictions']).is_file():
+            if not Path(status['report']).is_file() or (not op_pretrain_only and not Path(status['predictions']).is_file()):
                 raise ValueError('Completed task has missing artifacts')
             return status
         resume = None
@@ -210,10 +260,17 @@ def run_task_pin(campaign, model, seed, config, root, split):
         atomic_pin(config_path, config)
         task = dict(campaign=str(campaign), model=model, seed=seed, config=str(config_path),
             output=str(output), logs=str(logs), resume_from=resume, split=split)
+        if op_pretrain_only:
+            task['op_pretrain_only'] = True
+        if pretrained_op_checkpoint is not None:
+            task['pretrained_op_checkpoint'] = str(pretrained_op_checkpoint)
+            task['pretrained_op_sha256'] = identity_value['pretrained_op_sha256']
         task_path = destination/'task_pin.json'
         atomic_pin(task_path, task)
         status['attempts'].append(dict(output=str(output), started_unix=time.time(), resume_from=resume))
         status.update(status='running', seed=seed, model=model, split=split)
+        if op_pretrain_only:
+            status['task_kind'] = 'op_pretraining'
         atomic_pin(status_path, status)
         logs.mkdir(parents=True, exist_ok=True)
         with (logs/'worker_pin.log').open('w') as log:
@@ -221,11 +278,21 @@ def run_task_pin(campaign, model, seed, config, root, split):
                                      'fit', '--task', str(task_path)], stdout=log, stderr=subprocess.STDOUT)
         status['attempts'][-1].update(returncode=result.returncode, ended_unix=time.time())
         directory = output/f'seed_{seed}_pin'/model
-        report_path = directory/f'{split}_pin.json'
+        report_path = output/'op_pretraining_pin.json' if op_pretrain_only else directory/f'{split}_pin.json'
         if result.returncode == 0 and report_path.exists():
             report = read_pin(report_path)
-            status.update(status='complete', report=str(report_path), predictions=str(directory/report['predictions_file']),
-                          training_output=str(output), macro_r2=report['macro_r2'])
+            if op_pretrain_only:
+                score = report.get('score')
+                if not isinstance(score, (float, int)) or not math.isfinite(score):
+                    status.update(status='failed', log=str(logs/'worker_pin.log'), error='Nonfinite OP validation loss')
+                else:
+                    status.update(status='complete', report=str(report_path), training_output=str(output),
+                        op_val_loss=score, checkpoint=report['checkpoint'],
+                        checkpoint_sha256=checkpoint_digest_pin(report['checkpoint']),
+                        resolved_op_predictor=report['resolved_op_predictor'])
+            else:
+                status.update(status='complete', report=str(report_path), predictions=str(directory/report['predictions_file']),
+                              training_output=str(output), macro_r2=report['macro_r2'])
         else:
             status.update(status='failed', log=str(logs/'worker_pin.log'))
         atomic_pin(status_path, status)
@@ -241,13 +308,54 @@ def model_worker_pin(campaign, index, mode):
     selected_path = campaign/'selected_pin'/f'{model}.json'
     with lock_pin(campaign/'locks_pin'/f'{model}.lock'):
         if mode in ('all', 'search'):
+            selected_op = None
+            candidates = plan['trials']
+            if 'op_search' in plan:
+                op_results = []
+                op_path = campaign/'selected_op_pin'/f'{model}.json'
+                if lean_storage_pin(record):
+                    compact_op_search_pin(campaign, model, plan)
+                for trial in plan['op_search']['trials']:
+                    print(f'OP search {model} {trial["id"]}', flush=True)
+                    state = run_task_pin(campaign, model, record['protocol']['search_seed'], trial['config'],
+                        campaign/'op_search_pin'/model/trial['id'], 'val', op_pretrain_only=True)
+                    op_results.append(dict(trial=trial['id'], parameters=trial['parameters'],
+                        status=state['status'], op_val_loss=state.get('op_val_loss')))
+                    atomic_pin(campaign/'op_search_pin'/model/'trials_pin.json', op_results)
+                    if lean_storage_pin(record):
+                        compact_op_search_pin(campaign, model, plan)
+                if any(t['status'] != 'complete' or t['op_val_loss'] is None for t in op_results):
+                    raise RuntimeError(f'{model}: incomplete OP grid; resume failed OP trials before downstream selection')
+                best_op = min(op_results, key=lambda row: (row['op_val_loss'], row['trial']))
+                state = read_pin(campaign/'op_search_pin'/model/best_op['trial']/'status_pin.json')
+                if not Path(state['checkpoint']).is_file() or checkpoint_digest_pin(state['checkpoint']) != state['checkpoint_sha256']:
+                    raise ValueError('Winning OP checkpoint missing or changed; cannot start downstream search')
+                selected_op = dict(model=model, trial=best_op['trial'], op_predictor=state['resolved_op_predictor'],
+                    validation_loss=best_op['op_val_loss'], selection='OP validation only; normalized field MSE',
+                    search_seed=record['protocol']['search_seed'], checkpoint=state['checkpoint'],
+                    checkpoint_sha256=state['checkpoint_sha256'], source_digest=record['source_digest'])
+                if op_path.exists() and read_pin(op_path) != selected_op:
+                    raise ValueError('Locked OP configuration changed; start a new campaign')
+                atomic_pin(op_path, selected_op)
+                candidates, conditional_skips = [], []
+                for trial in plan['trials']:
+                    config = with_selected_op_pin(model, trial, selected_op['op_predictor'])
+                    if config is None:
+                        conditional_skips.append(dict(trial=trial['id'], parameters=trial['parameters'],
+                            reason='DeepGEN downstream encoder differs from selected pretrained encoder'))
+                    else:
+                        candidates.append({**trial, 'config': config})
+                atomic_pin(campaign/'search_pin'/model/'conditional_skipped_pin.json', conditional_skips)
+                if not candidates:
+                    raise ValueError(f'{model}: no downstream grid candidate matches the selected OP encoder')
             results = []
             if lean_storage_pin(record):
                 compact_search_pin(campaign, model, plan)
-            for trial in plan['trials']:
+            for trial in candidates:
                 print(f'Search {model} {trial["id"]}', flush=True)
+                extra = {'pretrained_op_checkpoint': selected_op['checkpoint']} if selected_op else {}
                 status = run_task_pin(campaign, model, record['protocol']['search_seed'], trial['config'],
-                                      campaign/'search_pin'/model/trial['id'], 'val')
+                                      campaign/'search_pin'/model/trial['id'], 'val', **extra)
                 results.append(dict(trial=trial['id'], parameters=trial['parameters'],
                                     status=status['status'], macro_r2=status.get('macro_r2')))
                 atomic_pin(campaign/'search_pin'/model/'trials_pin.json', results)
@@ -258,10 +366,14 @@ def model_worker_pin(campaign, index, mode):
             if any(r['status'] != 'complete' or r['macro_r2'] is None for r in results):
                 raise RuntimeError(f'{model}: incomplete grid; resume failed trials before selecting')
             best = sorted(results, key=lambda r: (-r['macro_r2'], r['trial']))[0]
-            winning = next(t for t in plan['trials'] if t['id'] == best['trial'])
+            winning = next(t for t in candidates if t['id'] == best['trial'])
             selection = dict(model=model, config=winning['config'], trial=best['trial'],
                 validation_macro_r2=best['macro_r2'], selection='validation only', search_seed=record['protocol']['search_seed'],
                 source_digest=record['source_digest'], configuration_digest=digest_pin(winning['config']))
+            if selected_op:
+                selection['op_selection'] = dict(trial=selected_op['trial'], validation_loss=selected_op['validation_loss'],
+                    config_path=str(campaign/'selected_op_pin'/f'{model}.json'),
+                    formal_seed_policy='retrain OP and downstream from scratch per seed')
             if selected_path.is_file() and read_pin(selected_path) != selection:
                 raise ValueError('Locked winning configuration changed; start a new campaign')
             atomic_pin(selected_path, selection)
