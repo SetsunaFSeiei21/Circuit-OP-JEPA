@@ -116,7 +116,10 @@ def prepare_pin(campaign):
     record = verify_snapshot_pin(campaign)
     root = campaign/'data_pin'
     with lock_pin(root/'prepare_pin.lock'), metadata_storage_pin(campaign, record):
-        identity = digest_pin({'protocol': record['protocol'], 'source': record['source_digest']})
+        identity_value = {'protocol': record['protocol'], 'source': record['source_digest']}
+        if record.get('single_search', False):
+            identity_value['single_search'] = True
+        identity = digest_pin(identity_value)
         ready = root/'ready_pin.json'
         if ready.is_file():
             if read_pin(ready)['identity'] != identity:
@@ -135,7 +138,8 @@ def prepare_pin(campaign):
             op_trials = item.get('op_search', {}).get('trials', [])
             for trial in op_trials:
                 validate_request_pin(trial['config'], [model], [record['protocol']['search_seed']],
-                                     'cpu', record['smoke'], joint=True)
+                                     'cpu', record['smoke'], joint=not record.get('single_search', False),
+                                     single_search=record.get('single_search', False))
             for trial in item['trials']:
                 config = trial['config']
                 if op_trials:
@@ -144,7 +148,8 @@ def prepare_pin(campaign):
                     if config is None:  # Conditional DeepGEN mismatch, recorded after OP selection.
                         continue
                 validate_request_pin(config, [model], [record['protocol']['search_seed']],
-                                     'cpu', record['smoke'], joint=True)
+                                     'cpu', record['smoke'], joint=not record.get('single_search', False),
+                                     single_search=record.get('single_search', False))
         cfg = copy.deepcopy(next(iter(plan.values()))['config'])
         cfg['model']['max_devices'] = max(t['config']['model']['max_devices'] for v in plan.values() for t in v['trials'])
         atomic_pin(root/'import_config_pin.json', cfg)
@@ -167,7 +172,8 @@ def prepare_pin(campaign):
             temporary.replace(data_path)
         dataset = load_dataset(data_path, sampling_config=cfg['dataset'])
         if {row['circuit_id'] for row in dataset['samples']} != set(cfg['dataset']['train_circuits']):
-            raise ValueError('Data must contain exactly the configured joint circuits')
+            scope = 'single-search' if record.get('single_search', False) else 'joint'
+            raise ValueError(f'Data must contain exactly the configured {scope} circuits')
         representatives = {row['circuit_id']: row for row in dataset['samples']}
         maximum_pins = max(len(row.get('ports', {})) + sum(len(d['terminals']) for d in row['devices'])
                            for row in representatives.values())
@@ -213,7 +219,8 @@ def fit_task_pin(task_path):
         run_experiment_pin(canonical_path_pin(campaign), task['config'], task['output'],
             [task['model']], [task['seed']], record['device'], log_dir=task['logs'],
             manifest_path=campaign/'data_pin/manifest_pin.json', smoke=record['smoke'],
-            resume_from=task['resume_from'], joint=True, evaluation_split=task['split'],
+            resume_from=task['resume_from'], joint=not record.get('single_search', False),
+            single_search=record.get('single_search', False), evaluation_split=task['split'],
             preprocessing_path=campaign/'data_pin/preprocessing_pin.json',
             compact_stage_checkpoints=lean_storage_pin(record),
             op_pretrain_only=task.get('op_pretrain_only', False),
@@ -226,6 +233,8 @@ def run_task_pin(campaign, model, seed, config, root, split, *,
     ready = verify_shared_pin(campaign)
     identity_value = dict(config=config, seed=seed, model=model, split=split,
         source=record['source_digest'], cohort=digest_pin(ready), smoke=record['smoke'])
+    if record.get('single_search', False):
+        identity_value['single_search'] = True
     if op_pretrain_only:
         if split != 'val' or pretrained_op_checkpoint is not None:
             raise ValueError('OP search is validation-only and cannot inject an OP checkpoint')
