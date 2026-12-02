@@ -103,10 +103,12 @@ def resolved_op_predictor_pin(config, predictor_name):
     return result
 
 
-def validate_request_pin(config, models, seeds, device, smoke=False, *, gate_config_version=None, joint=False):
+def validate_request_pin(config, models, seeds, device, smoke=False, *, gate_config_version=None, joint=False, single_search=False):
     from device_jepa.model import ModelConfig
     from device_jepa.resident import require_device
     from experiments.op_transfer.engine import settings
+    if joint and single_search:
+        raise ValueError('joint and single_search are mutually exclusive')
     config = copy.deepcopy(config)
     if 'final_exam' in config:
         raise ValueError('Use a pin configuration with final_exam_pin; device configuration is not interchangeable')
@@ -122,8 +124,9 @@ def validate_request_pin(config, models, seeds, device, smoke=False, *, gate_con
     if (len(data.get('train_circuits', [])) < (2 if joint else 1) or
             (not joint and len(data.get('train_circuits', [])) != 1) or data.get('ood_circuits')):
         raise ValueError('Joint ID requires >=2 train circuits; single ID requires one; neither permits OOD')
-    if joint and any('_shuffle_' in name for name in selected):
-        raise ValueError('Single-topology shuffle controls are not supported by joint ID')
+    if (joint or single_search) and any('_shuffle_' in name for name in selected):
+        scope = 'single-circuit search' if single_search else 'joint ID'
+        raise ValueError(f'Single-topology shuffle controls are not supported by {scope}')
     overrides = extra.get('model_overrides', {})
     if set(overrides) - set(MODEL_NAMES_PIN[:8]):
         raise ValueError('Architecture overrides use baseline IDs; cascades share zerosim_supervised settings')
@@ -345,7 +348,7 @@ def _revision():
 
 
 def run_experiment_pin(data_path, config_path, output, models, seeds, device, *, log_dir=None,
-                   manifest_path=None, smoke=False, resume_from=None, joint=False, evaluation_split='test',
+                   manifest_path=None, smoke=False, resume_from=None, joint=False, single_search=False, evaluation_split='test',
                    preprocessing_path=None, compact_stage_checkpoints=False,
                    op_pretrain_only=False, pretrained_op_checkpoint=None):
     import torch
@@ -371,13 +374,16 @@ def run_experiment_pin(data_path, config_path, output, models, seeds, device, *,
                                              restore_scaler_pin, scaler_digest_pin,
                                              recover_cache_cost_pin)
 
-    if evaluation_split not in ('val', 'test') or (not joint and evaluation_split != 'test'):
-        raise ValueError('Only joint searches can select validation-only evaluation')
-    if (op_pretrain_only or pretrained_op_checkpoint is not None) and (not joint or evaluation_split != 'val'):
+    if joint and single_search:
+        raise ValueError('joint and single_search are mutually exclusive')
+    campaign_mode = joint or single_search
+    if evaluation_split not in ('val', 'test') or (not campaign_mode and evaluation_split != 'test'):
+        raise ValueError('Only search campaigns can select validation-only evaluation')
+    if (op_pretrain_only or pretrained_op_checkpoint is not None) and (not campaign_mode or evaluation_split != 'val'):
         raise ValueError('OP search/reuse is validation-only; formal seeds must retrain OP from scratch')
     if op_pretrain_only and pretrained_op_checkpoint is not None:
         raise ValueError('OP search must fit its own candidate, not reuse an OP checkpoint')
-    if joint:
+    if campaign_mode:
         from final_exam.multi_circuit.context_pin import MultiCircuitContextPin
         from final_exam.multi_circuit.metrics_pin import evaluate_joint_pin, negative_macro_r2_pin
         PinDataContext = MultiCircuitContextPin
@@ -396,7 +402,7 @@ def run_experiment_pin(data_path, config_path, output, models, seeds, device, *,
                            if mode in VERSIONED_GATE_MODELS_PIN}
         source_gate_version = next((v for v in ('v7', 'v6', 'v5', 'v4', 'v3', 'v2') if v in source_versions), None)
     config, models = validate_request_pin(json.loads(Path(config_path).read_text()), models, seeds, device, smoke,
-                                         gate_config_version=source_gate_version, joint=joint)
+                                         gate_config_version=source_gate_version, joint=joint, single_search=single_search)
     if op_pretrain_only or pretrained_op_checkpoint is not None:
         if len(models) != 1 or len(seeds) != 1 or op_predictor_name_pin(models[0]) is None:
             raise ValueError('OP search/reuse requires one OP-dependent model and one search seed')
@@ -405,9 +411,13 @@ def run_experiment_pin(data_path, config_path, output, models, seeds, device, *,
     if resume_from is not None:
         resume_source, source_run, saved_preprocessing, source_cohort, source_manifest = validate_source_pin(
             resume_from, config, models, seeds, output=output, logs=logs, smoke=smoke,
-            allowed_models=MODEL_NAMES_PIN if joint else RESUMABLE_MODELS_PIN)
-        if joint and (not source_run.get('joint') or source_run.get('evaluation_splits') != [evaluation_split]):
-            raise ValueError('Joint resume requires the same search/formal protocol; search weights cannot initialize formal seeds')
+            allowed_models=MODEL_NAMES_PIN if campaign_mode else RESUMABLE_MODELS_PIN)
+        if (bool(source_run.get('joint')) != bool(joint)
+                or bool(source_run.get('single_search')) != bool(single_search)
+                or campaign_mode and source_run.get('evaluation_splits') != [evaluation_split]):
+            if joint:
+                raise ValueError('Joint resume requires the same search/formal protocol; search weights cannot initialize formal seeds')
+            raise ValueError('Resume requires the same single/joint search/formal protocol; search weights cannot initialize formal seeds')
     # A subset recovery must keep the original baseline's training provenance.
     versioned_gate_study = bool(set(models) & set(VERSIONED_GATE_MODELS_PIN) or
                     source_run and set(source_run.get('models', [])) & set(VERSIONED_GATE_MODELS_PIN))
@@ -417,7 +427,7 @@ def run_experiment_pin(data_path, config_path, output, models, seeds, device, *,
     manifest = json.loads(Path(manifest_path).read_text()) if manifest_path else source_manifest
     dataset = load_dataset(data_path, sampling_config=(manifest or {}).get('sampling', config.get('dataset')))
     circuits = config['dataset']['train_circuits']
-    circuit = '+'.join(circuits) if joint else circuits[0]
+    circuit = '+'.join(circuits) if campaign_mode else circuits[0]
     if {row['circuit_id'] for row in dataset['samples']} != set(circuits):
         raise ValueError('Canonical dataset must contain exactly the configured circuits')
     identities = {}
@@ -474,6 +484,8 @@ def run_experiment_pin(data_path, config_path, output, models, seeds, device, *,
                torch_version=str(torch.__version__), started_unix=time.time(), smoke=smoke,
                budget_policy=('equal base downstream maxima; staged gates add op_transfer.epochs.gate; '
                               'prerequisite costs separate and deduplicated; XGBoost uses rounds'))
+    if single_search:
+        run['single_search'] = True
     if op_pretrain_only:
         run['op_pretrain_only'] = True
     if pretrained_op_checkpoint is not None:
@@ -498,7 +510,7 @@ def run_experiment_pin(data_path, config_path, output, models, seeds, device, *,
                 context_config['model']['max_devices'] = max(capacities.values())
                 ctx = PinDataContext(dataset, manifest, context_config, device, {}, output,
                                      preprocessing=saved_preprocessing)
-                if joint:
+                if campaign_mode:
                     ctx.evaluation_split = evaluation_split
                 ctx.compact_stage_checkpoints = bool(compact_stage_checkpoints)
                 stage_identity = dict(dataset_fingerprint=fingerprint, manifest=manifest, cohort=ctx.selection)
@@ -532,7 +544,7 @@ def run_experiment_pin(data_path, config_path, output, models, seeds, device, *,
                                 print(f'seed={seed} stage={name} budget={stage_options["epochs"][epoch_key]}', flush=True)
                                 prepare_model_pin(model, ctx, stage_options)
                                 resume_args = {}
-                                if joint or (set(models) & set(RESUMABLE_MODELS_PIN) and name in RECOVERABLE_STAGES_PIN):
+                                if campaign_mode or (set(models) & set(RESUMABLE_MODELS_PIN) and name in RECOVERABLE_STAGES_PIN):
                                     identity = copy.deepcopy(stage_identity)
                                     if selected_op_digest is not None:
                                         identity['selected_op_state_digest'] = selected_op_digest
@@ -555,7 +567,7 @@ def run_experiment_pin(data_path, config_path, output, models, seeds, device, *,
                                         identity['teacher_scaler_digest'] = scaler_digest_pin(model.teacher_scaler.state_dict())
                                     resume_args = dict(resume_identity=identity,
                                         resume_from=resume_source / f'seed_{seed}_pin' / 'stages_pin' / name if resume_source else None)
-                                if joint and epoch_key in ('readout', 'teacher', 'gate', 'student_predicted_op', 'predicted_op_distill_decoder'):
+                                if campaign_mode and epoch_key in ('readout', 'teacher', 'gate', 'student_predicted_op', 'predicted_op_distill_decoder'):
                                     kwargs['selection_callback'] = lambda m: negative_macro_r2_pin(
                                         ctx, getattr(m, 'student', m), options, measured_op=kwargs.get('op', False))
                                 model, cost = engine.fit_stage(ctx, model, name, stage_options['epochs'][epoch_key],
@@ -570,7 +582,7 @@ def run_experiment_pin(data_path, config_path, output, models, seeds, device, *,
                                 stages=[dict(stage_id=s['stage_id'], **s.get('resume', {'policy': 'fresh_or_cache'}))
                                         for s in stages]))
                         atomic_json(ctx.output / 'stages_pin' / name / 'config_pin.json', model_cfg)
-                        if not joint:
+                        if not campaign_mode:
                             engine.export_summary(output, results, stages, artifact_suffix='_pin')
                         return model, cost['stage_id']
 
@@ -672,7 +684,7 @@ def run_experiment_pin(data_path, config_path, output, models, seeds, device, *,
                             started = time.perf_counter()
                             with log_to(logs / f'seed_{seed}_pin' / 'shared_pin' / name / 'cache_pin.log'):
                                 # No measured OP or performance labels are used in this forward-only pass.
-                                if not joint:
+                                if not campaign_mode:
                                     prepare_device_predictions_pin(ctx, model, engine.settings(cfg), splits=('train', 'val', 'test'))
                             prediction_caches[name] = (ctx.device_prediction_digest_pin, ctx.device_predictions_pin)
                             if device.type == 'cuda':
@@ -680,12 +692,13 @@ def run_experiment_pin(data_path, config_path, output, models, seeds, device, *,
                             cache_id = f'seed_{seed}_pin/' + (f'frozen_{name}_cache_pin' if lasd_variant else
                                 'frozen_width_device_op_cache_pin' if wide else 'frozen_device_op_cache_pin')
                             cache_cost = dict(stage_id=cache_id, seed=seed, epochs=0, planned_epochs=0,
-                                optimizer_steps=0, examples_seen=0 if joint else sum(len(ctx.rows[s]) for s in ('train','val','test')),
+                                optimizer_steps=0, examples_seen=0 if campaign_mode else sum(len(ctx.rows[s]) for s in ('train','val','test')),
                                 seconds=time.perf_counter()-started, parameters=sum(p.numel() for p in model.parameters()),
                                 trainable_parameters=0, device=str(device),
                                 selection={'kind': 'forward_only_preparation', 'uses_measured_op': False})
-                            if joint:
-                                cache_cost['selection']['kind'] = 'joint_on_demand_no_global_cache'
+                            if campaign_mode:
+                                cache_cost['selection']['kind'] = ('single_search_on_demand_no_global_cache'
+                                    if single_search else 'joint_on_demand_no_global_cache')
                             cache_cost = recover_cache_cost_pin(resume_source, seed, cache_cost, predictor_name=name)
                             stages.append(cache_cost)
                             dependencies[name].append(cache_id)
@@ -824,7 +837,7 @@ def run_experiment_pin(data_path, config_path, output, models, seeds, device, *,
                             # invoking device_predictor(); restore its cache too.
                             device_predictor()
                         if mode == 'xgboost_pin':
-                            if joint:
+                            if campaign_mode:
                                 from final_exam.multi_circuit.tree_pin import fit_xgboost_joint_pin as fit_xgboost_pin
                             else:
                                 from final_exam.tree_pin import fit_xgboost_pin
@@ -1060,7 +1073,7 @@ def run_experiment_pin(data_path, config_path, output, models, seeds, device, *,
                         if mode != 'xgboost_pin':
                             save(model, mode, deps, cfg, kind)
                         with log_to(logs / f'seed_{seed}_pin' / mode / 'evaluate_pin.log'):
-                            if joint:
+                            if campaign_mode:
                                 prepare_model_pin(model, ctx, options, splits=(evaluation_split,))
                                 report = evaluate_joint_pin(ctx, model, evaluation_split, options,
                                     measured_op=mode in REFERENCES_PIN, destination=directory)
@@ -1111,20 +1124,20 @@ def run_experiment_pin(data_path, config_path, output, models, seeds, device, *,
                             print(json.dumps(report, allow_nan=False), flush=True)
                         results.append(dict(mode=mode, seed=seed, stage_ids=deps, report=report))
                         atomic_json(output / 'results_pin.json', results)
-                        if not joint:
+                        if not campaign_mode:
                             engine.export_summary(output, results, stages, artifact_suffix='_pin')
                         del model
                     shared.clear()
                     prediction_caches.clear()
                 run['status'] = 'ready_to_export'
                 atomic_json(output / 'run_pin.json', run)
-                if not joint:
+                if not campaign_mode:
                     export_results_pin(output, finalizing=True)
                 else:
                     atomic_json(output / 'stages_pin.json', stages)
                 run.update(status='complete', elapsed_seconds=time.time()-run['started_unix'])
                 atomic_json(output / 'run_pin.json', run)
-                print(f'Completed. Reports: {output}' if joint else f'Completed. Excel: {output / "summary_pin.xlsx"}', flush=True)
+                print(f'Completed. Reports: {output}' if campaign_mode else f'Completed. Excel: {output / "summary_pin.xlsx"}', flush=True)
             except BaseException:
                 traceback.print_exc()
                 run['status'] = 'failed_export' if run['status'] == 'ready_to_export' else 'failed'
