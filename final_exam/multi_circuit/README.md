@@ -140,7 +140,9 @@ python final_exam/multi_circuit/launch_pin.py --init-model lasd_moe_headwise_det
 
 OP 选参使用既有归一化 OP 验证损失，最小者胜出。固定获胜 OP 后，下游选参目标为：每电路先对有定义的性能 R² 等权平均，再对所有指定电路等权平均，最大者胜出。常数目标、少于两个观测的 R² 保留 null、不补零；每个电路至少有一个可用验证指标，否则准备/选择失败。并列按 trial ID 固定排序，保证复现。XGBoost 每指标 booster 也按该指标的验证电路宏 R² 早停；没有可用验证 R² 的指标使用固定 boosting 轮数，不看 test。
 
-整个预定网格必须成功才锁定最佳配置，失败 trial 不静默丢弃。`selected_pin/<模型>.json` 保存完整获胜配置、候选 ID、验证分数、源码摘要。正式五 seed **从新初始化重新训练**，不从搜索权重 warm start。搜索 seed 与正式 seed 必须不同。
+OP 和下游搜索允许部分 trial 失败：完成该阶段候选尝试后，仅从 `status=complete` 且验证分数为有限数值的候选中选最优，OP 取最小验证损失，下游取最大验证宏 R²。失败、缺失分数和非有限分数的候选保留在 trial 状态、日志及汇总中，不参与选优；整个阶段没有有效候选时明确报错，不启动依赖它的后续阶段。`selected_op_pin/<模型>.json` 和 `selected_pin/<模型>.json` 的 `search_summary` 记录总候选数、成功有效候选数及排除的 trial ID。
+
+`selected_pin/<模型>.json` 保存完整获胜配置、候选 ID、验证分数、源码摘要。正式五 seed **从新初始化重新训练**，不从搜索权重 warm start。搜索 seed 与正式 seed 必须不同。
 
 `MODE=search` 只搜索；同 campaign 之后 `MODE=train` 使用已锁定配置。跳过 HPO：新 campaign 设置 `MODE=train`、`FIXED_CONFIG=1`，直接按 models JSON 训练五 seed，明确标记 user fixed。控制消融时可让各变体使用相同固定配置；方法独立调参则各自网格搜索。
 
@@ -152,9 +154,11 @@ OP 选参使用既有归一化 OP 验证损失，最小者胜出。固定获胜 
 bash final_exam/multi_circuit/train_multi_pin.sh --campaign /绝对路径/results_pin/multi_..._pin
 ```
 
-已有 campaign 使用其保存的电路/模型/seed/配置/源码/存储策略，当前 bash 中其它实验参数不会覆盖它；集群资源可调整。完成任务直接跳过；失败任务新建 attempt 目录，恢复时原目录只读。神经网络从最近完整 epoch 恢复模型、AdamW、RNG、早停和 best 权重；已完成 OP/teacher 阶段不重复优化。未完成 epoch 重跑。任务完整完成后 lean 策略可清理各 attempt 中冗余 checkpoint，状态内记录清理审计。XGBoost 中断的 trial 重新拟合，完整 trial/seed 不重跑。
+已有 campaign 使用其保存的电路/模型/seed/配置/源码/存储策略，当前 bash 中其它实验参数不会覆盖它；集群资源可调整。更新仓库不会替换旧 campaign 的源码快照，因此新的部分失败选优策略用于更新后新建的 campaign。
 
-使用系统文件锁阻止同一个任务并发写；进程崩溃自动释放锁。每个任务原子写 status，保留所有 attempt 及返回码。一个 trial/seed 失败后继续其余可运行任务；网格不完整则阻止该模型选参，其它模型不受影响。
+选优尚未完成的阶段可在续跑时重试失败候选，已完成候选直接复用。OP 或下游最佳配置一旦锁定，续跑即复用该阶段的选择，不再补跑其中被排除的候选或更换赢家；想重新搜索须新建 campaign。未完成的正式 seed 仍会重试。失败任务新建 attempt 目录，恢复时原目录只读。神经网络从最近完整 epoch 恢复模型、AdamW、RNG、早停和 best 权重；已完成 OP/teacher 阶段不重复优化。未完成 epoch 重跑。任务完整完成后 lean 策略可清理各 attempt 中冗余 checkpoint，状态内记录清理审计。XGBoost 中断的 trial 重新拟合，完整 trial/seed 不重跑。
+
+使用系统文件锁阻止同一个任务并发写；进程崩溃自动释放锁。每个任务原子写 status，保留所有 attempt 及返回码。一个 trial/seed 失败后继续其余可运行任务；搜索阶段存在有效候选就继续选优和后续训练。全部候选无效或正式 seed 失败仍会使该模型任务报错，其它模型不受影响。
 
 ## 7. 输出和统计口径
 

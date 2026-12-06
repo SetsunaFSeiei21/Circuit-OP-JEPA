@@ -118,7 +118,7 @@ def test_test_phase_cannot_inject_search_checkpoint(joint):
         run_task_pin(campaign, model, 17, cfg, campaign/'forbidden', 'test', pretrained_op_checkpoint='missing.pt')
 
 
-def test_failed_op_grid_blocks_downstream_selection(joint):
+def test_all_failed_op_grid_blocks_downstream_selection(joint):
     campaign, model = staged_campaign(joint)
     prepare_pin(campaign)
     calls = []
@@ -126,7 +126,7 @@ def test_failed_op_grid_blocks_downstream_selection(joint):
         calls.append(kwargs)
         return {'status': 'failed'}
     with patch('final_exam.multi_circuit.worker_pin.run_task_pin', side_effect=fail):
-        with pytest.raises(RuntimeError, match='incomplete OP grid'):
+        with pytest.raises(RuntimeError, match='no successful OP trials'):
             model_worker_pin(campaign, 0, 'all')
     assert len(calls) == 2 and all(call.get('op_pretrain_only') for call in calls)
     assert not (campaign/'selected_pin'/f'{model}.json').exists()
