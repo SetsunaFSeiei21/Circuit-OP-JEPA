@@ -1,8 +1,9 @@
-"""Device-to-pin adapter for the existing OP-only LASD v7/v9 implementations."""
+"""Device-to-pin adapter for the OP-only LASD v7/v9/v_12 implementations."""
 from copy import deepcopy
 
 from torch import nn
 
+from final_exam.lasd_moe_registry_pin import LASD_OP_PREDICTOR_NAMES_PIN
 from .op_gate_pin import DeviceOPPredictorPin
 from .op_transfer_pin import _pin_prep, _config
 
@@ -16,8 +17,8 @@ class LASDDeviceOPPredictorPin(DeviceOPPredictorPin):
     def __init__(self, name, config, prep, support, lasd_config=None):
         nn.Module.__init__(self)
         from final_exam.op_test.models import DeviceOPTestModel
-        if name not in ('op_device_lasd_v7', 'op_device_lasd_v9'):
-            raise ValueError('LASD OP adapter requires the v7 or v9 OP architecture')
+        if name not in LASD_OP_PREDICTOR_NAMES_PIN:
+            raise ValueError('LASD OP adapter requires a registered OP LASD architecture')
         self.model_name = name
         self.model_config = _config(config)
         self.core = DeviceOPTestModel(name, self.model_config, _pin_prep(prep), support, lasd_config)

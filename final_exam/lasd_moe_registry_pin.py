@@ -22,16 +22,21 @@ GRAPH_LAYER_V3_EXTENSION_MODELS_PIN = (
 GRAPH_LAYER_POWER_MODEL_PIN = 'lasd_graph_layer_headwise_detach_pin_v7'
 GRAPH_LAYER_POWER_HC_MODEL_PIN = 'lasd_graph_layer_headwise_detach_pin_v8'
 GRAPH_LAYER_POWER_HC_NORM_MODEL_PIN = 'lasd_graph_layer_headwise_detach_pin_v9'
+# Complete the multi-order HC x post-sum-LayerNorm ablation without HC.
+GRAPH_LAYER_POWER_NORM_MODEL_PIN = 'lasd_graph_layer_headwise_detach_pin_v_12'
 LASD_OP_VARIANTS_PIN = {
     'lasd_graph_layer_headwise_detach_pin_v10': ('lasd_graph_layer_headwise_detach_pin_v7', 'op_device_lasd_v7'),
     'lasd_graph_layer_headwise_detach_pin_v11': ('lasd_graph_layer_headwise_detach_pin_v9', 'op_device_lasd_v9'),
+    'lasd_graph_layer_headwise_detach_pin_v_13': (GRAPH_LAYER_POWER_NORM_MODEL_PIN, 'op_device_lasd_v_12'),
 }
 LASD_OP_PREDICTOR_NAMES_PIN = {
     'op_device_lasd_v7': 'device_op_lasd_v7_predictor_pin',
     'op_device_lasd_v9': 'device_op_lasd_v9_predictor_pin',
+    'op_device_lasd_v_12': 'device_op_lasd_v_12_predictor_pin',
 }
 GRAPH_LAYER_POWER_HC_MODELS_PIN = (GRAPH_LAYER_POWER_HC_MODEL_PIN, GRAPH_LAYER_POWER_HC_NORM_MODEL_PIN)
-GRAPH_LAYER_POWER_MODELS_PIN = (GRAPH_LAYER_POWER_MODEL_PIN, *GRAPH_LAYER_POWER_HC_MODELS_PIN)
+GRAPH_LAYER_POWER_MODELS_PIN = (GRAPH_LAYER_POWER_MODEL_PIN, *GRAPH_LAYER_POWER_HC_MODELS_PIN,
+                              GRAPH_LAYER_POWER_NORM_MODEL_PIN)
 PE_HYPER_LASD_MODELS_PIN = (*HYPER_LASD_MOE_MODELS_PIN, GRAPH_LAYER_V3_EXTENSION_MODELS_PIN[0],
                           *GRAPH_LAYER_POWER_HC_MODELS_PIN)
 GRAPH_LAYER_SCORE_DETACH_MODELS_PIN = (
@@ -249,9 +254,11 @@ def lasd_moe_spec_pin(mode, value, model_config):
         # The observer sees the HC read vector actually used by self-attention.
         spec.update(version=11)
         spec['attention_powers']['attention_input'] = 'hyper_connection_self_attention_read'
-    if mode == GRAPH_LAYER_POWER_HC_NORM_MODEL_PIN:
-        # Exactly v6's post-sum, per-token feature LayerNorm, now on v8 memories.
-        spec.update(version=12, decoder_input_normalization='layer_norm_after_residual_sum',
+    if mode in (GRAPH_LAYER_POWER_HC_NORM_MODEL_PIN, GRAPH_LAYER_POWER_NORM_MODEL_PIN):
+        # Keep v9's saved contract intact. v_12 adds the same LayerNorm to v7
+        # memories without ever entering the HC construction/attention path.
+        spec.update(version=13 if mode == GRAPH_LAYER_POWER_NORM_MODEL_PIN else 12,
+                    decoder_input_normalization='layer_norm_after_residual_sum',
                     decoder_input_norm=dict(normalized_shape=[model_config['dim']],
                                             epsilon=1e-5, elementwise_affine=True))
     return spec

@@ -143,13 +143,16 @@ def test_exact_last_pe_residual_and_optional_post_sum_norm(inputs, name):
     memory, padding, diag = model.memory(inputs[-1], return_scores=True)
     fused, _ = _fuse_pe_memories_pin(retained, diag['layer_logits'], padding)
     expected = retained[-1] + fused
-    if name.endswith('v9'):
+    if 'hyper_connection' in model.architecture_contract:
         assert all(isinstance(block, HyperConnectionPEBlockPin) for block in model.encoder.fusion_blocks)
-        expected = model.decoder_input_norm(expected).masked_fill(padding.unsqueeze(-1), 0.)
         assert model.architecture_contract['hyper_connection']['scope'] == 'op_predictor_pe_only'
     else:
-        assert model.decoder_input_norm is None
         assert all(not isinstance(block, HyperConnectionPEBlockPin) for block in model.encoder.fusion_blocks)
+    if 'decoder_input_norm' in model.architecture_contract:
+        assert isinstance(model.decoder_input_norm, torch.nn.LayerNorm)
+        expected = model.decoder_input_norm(expected).masked_fill(padding.unsqueeze(-1), 0.)
+    else:
+        assert model.decoder_input_norm is None
     torch.testing.assert_close(memory, expected, atol=0, rtol=0)
 
 

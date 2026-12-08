@@ -10,6 +10,8 @@ Graph v5 adds HC inside the performance PE blocks; v6 normalizes the terminal su
 Graph v7 sums independent multi-order score projections before graph/depth routing.
 Graph v8 combines that multi-order routing with v5's performance-PE HC blocks.
 Graph v9 adds v6's post-sum LayerNorm to v8 before the metric decoder.
+Graph v_12 adds that LayerNorm to v7 without HC. v_13 also uses this no-HC
+LASD/LayerNorm readout in the pretrained, frozen device OP predictor.
 """
 from copy import deepcopy
 
@@ -101,7 +103,7 @@ def _fuse_pe_memories_pin(memories, logits, padding):
 
 
 class LASDMoEModelPin(DeviceOPGateModelPin):
-    """Frozen ordinary device OP -> pin encoder -> PE-only score-guided layer fusion."""
+    """Frozen device OP -> pin encoder -> PE-only score-guided layer fusion."""
     def __init__(self, mode, config, prep, predictor, lasd_moe_config=None):
         if mode not in LASD_MOE_MODELS_PIN:
             raise ValueError('Unknown LASD-MoE model')
@@ -109,7 +111,7 @@ class LASDMoEModelPin(DeviceOPGateModelPin):
             from .lasd_op_predictor_pin import LASDDeviceOPPredictorPin
             if (type(predictor) is not LASDDeviceOPPredictorPin
                     or predictor.model_name != LASD_OP_VARIANTS_PIN[mode][1]):
-                raise ValueError('LASD v10/v11 require their matching device OP LASD predictor')
+                raise ValueError('LASD OP variants require their matching device OP LASD predictor')
         elif type(predictor) is not DeviceOPPredictorPin:
             raise ValueError('LASD-MoE requires the ordinary device-level OP predictor')
         # Initialize the common network in the same order for each paired experiment.
@@ -149,7 +151,7 @@ class LASDMoEModelPin(DeviceOPGateModelPin):
             self.encoder.fusion_blocks = nn.ModuleList(
                 HyperConnectionPEBlockPin(block, streams, index)
                 for index, block in enumerate(self.encoder.fusion_blocks))
-        # v6/v9 normalize only the final residual sum. This initializer consumes no
+        # Norm variants normalize only the final residual sum. This initializer consumes no
         # RNG and leaves all common encoder/router/decoder weights intact.
         self.decoder_input_norm = (nn.LayerNorm(cfg.dim, eps=1e-5)
             if 'decoder_input_norm' in self.lasd_moe_spec else None)

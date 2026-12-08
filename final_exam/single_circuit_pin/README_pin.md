@@ -1,5 +1,13 @@
 # 端口级单电路实验
 
+**LASD v_12 / v_13**：v_12 为 v7 加融合后 LayerNorm，配普通冻结 OP 预测器；v_13 在 OP 与下游两侧使用该无 HC 结构。模型名保留版本号前的下划线：`lasd_graph_layer_headwise_detach_pin_v_12`、`lasd_graph_layer_headwise_detach_pin_v_13`。
+
+```bash
+bash final_exam/single_circuit_pin/train_lasd_moe_pin.sh --graph-layer-detach-v12-v13 --dry-run
+```
+
+可分别使用 `--graph-layer-detach-v12` / `--graph-layer-detach-v13`；去掉 `--dry-run` 后提交。默认模型、电路、seed、资源及结果目录保持不变。也可从 `final_exam/single_circuit/train_lasd_moe_pin.sh` 调用同一入口。[完整定义与配置](../docs/lasd_norm_variants_pin.md)
+
 **LASD v10/v11**：分别在 v7/v9 性能模型前使用同版本的 LASD OP 预测器，OP 预训练后冻结；多电路支持先按 OP 验证损失搜索，再固定 OP 搜索下游性能参数。[模型、独立配置与两轮搜索说明](../GRAPH_V10_V11_OP_LASD_pin.md)
 
 **OP 预测器独立配置**：依赖 OP 的配置新增 `op_predictor.model` / `op_predictor.training`，可独立设置 OP 的 SE/PE 层数、维度、学习率、batch size、轮数和早停；性能侧仍使用 `model` / `op_transfer`。宽 OP 另有 `op_predictor.width_decoder_pin`。新默认值保持原实验设置，旧配置仍兼容。[完整字段、网格与兼容说明](../../docs/OP_PREDICTOR_CONFIG_ZH.md)

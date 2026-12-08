@@ -599,9 +599,11 @@ def _lasd_moe_sheet(results, stages):
                'after the residual sum. v7 adds A..A^K statistics with independent order MLPs summed before '
                'shared graph/layer routing, retaining v3 detach/residual rules. v8 combines v7 routing '
                'with v5 performance-PE HC; v9 adds v6 feature LayerNorm after the residual sum. '
-               'These variants have no final graph encoder. For v7/v8/v9, '
+               'v_12 adds the post-sum LayerNorm to v7 without HC; v_13 additionally uses that same '
+               'no-HC LASD/LayerNorm architecture in its pretrained, frozen OP predictor. '
+               'These variants have no final graph encoder. For multi-order variants, '
                'score input widths are per order. Fusion memories detached means '
-               'at least one fusion tap is detached; the per-PE JSON specifies which ones.', height=96)
+               'at least one fusion tap is detached; the per-PE JSON specifies which ones.', height=112)
     sheet.note('Scores exclude diagonal and padded queries/keys after the original mask and before attention dropout. '
                'First differences are boundary zeros; cross-layer head indices are not semantic alignment. '
                'Prerequisites are shared OP prediction/cache dependencies; do not sum these columns across models. '

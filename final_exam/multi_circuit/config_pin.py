@@ -38,8 +38,12 @@ def materialize_op_predictor_pin(config, model):
         width.update(config.get('width_decoder_pin', {}))
         existing['width_decoder_pin'] = {**width, **existing.get('width_decoder_pin', {})}
     if model in LASD_OP_VARIANTS_PIN:
-        existing['lasd'] = lasd_moe_settings_pin({'aggregation_distance': 2,
-            'hyper_connection_streams': 4, 'diagnostic_samples': 0, **existing.get('lasd', {})})
+        defaults = {'aggregation_distance': 2, 'diagnostic_samples': 0}
+        # Preserve older materialized settings; the new normalization-only OP
+        # architecture has no Hyper-Connection module to configure.
+        if LASD_OP_VARIANTS_PIN[model][1] != 'op_device_lasd_v_12':
+            defaults['hyper_connection_streams'] = 4
+        existing['lasd'] = lasd_moe_settings_pin({**defaults, **existing.get('lasd', {})})
     return config
 
 
@@ -267,6 +271,9 @@ def init_model_pin(model, config_dir):
     materialize_op_predictor_pin(cfg, model)
     if model in GRAPH_LAYER_POWER_MODELS_PIN or model in LASD_OP_VARIANTS_PIN:
         cfg['lasd_moe_pin']['aggregation_distance'] = 2
+    if model in ('lasd_graph_layer_headwise_detach_pin_v_12',
+                 'lasd_graph_layer_headwise_detach_pin_v_13'):
+        cfg['lasd_moe_pin'].pop('hyper_connection_streams', None)
     path = Path(config_dir)/'models'/f'{model}.json'
     gridpath = Path(config_dir)/'search_spaces'/f'{model}.json'
     if path.exists() or gridpath.exists():

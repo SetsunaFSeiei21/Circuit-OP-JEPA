@@ -16,6 +16,34 @@ class LASDMoELauncherPinTests(StagedGateLauncherPinTests):
     CONFIG_NAME = 'lasd_moe_pin.json'
     RUN_TAG = '_lasd_moe_'
 
+    def test_v12_v13_presets_and_single_circuit_forwarder(self):
+        script, task, environment, _ = self.fixture('exit 99')
+        script.write_text(script.read_text().replace(
+            'CIRCUITS=(two_stage_folded_opamp)', 'CIRCUITS=(Opamp1 two_stage_folded_opamp)'
+        ).replace('SEEDS=(17 29 43)', 'SEEDS=(29)'))
+        wrapper = self.root / 'final_exam/single_circuit/train_lasd_moe_pin.sh'
+        wrapper.parent.mkdir()
+        shutil.copyfile(Path(__file__).resolve().parents[1] /
+                        'single_circuit/train_lasd_moe_pin.sh', wrapper)
+        before = sorted(str(p) for p in self.root.rglob('*'))
+        for entry in (script, wrapper):
+            for preset, versions in [('v12', [12]), ('v13', [13]), ('v12-v13', [12, 13])]:
+                with self.subTest(entry=entry, preset=preset):
+                    args = ['bash', str(entry), '--graph-layer-detach-' + preset, '--dry-run']
+                    commands = [shlex.split(line) for line in subprocess.check_output(
+                        args, cwd=self.root, env=environment, text=True).splitlines()]
+                    self.assertEqual([cmd[cmd.index('--circuit') + 1] for cmd in commands],
+                                     ['Opamp1', 'two_stage_folded_opamp'])
+                    for cmd in commands:
+                        self.assertEqual(cmd[cmd.index('--models') + 1:cmd.index('--seeds')],
+                            [f'lasd_graph_layer_headwise_detach_pin_v_{v}' for v in versions])
+                        self.assertEqual(cmd[cmd.index('--seeds') + 1:cmd.index('--device')], ['29'])
+                        self.assertIn(str(task / 'run_pin.sh'), cmd)
+                        self.assertIn('--mem=80G', cmd)
+                    self.assertEqual(before, sorted(str(p) for p in self.root.rglob('*')))
+                    self.assertEqual(subprocess.run([*args, '--graph-layer-detach-v9'], env=environment,
+                                                   capture_output=True).returncode, 2)
+
     def test_v10_v11_presets_keep_circuits_seeds_and_dry_run(self):
         script, _, environment, _ = self.fixture('exit 99')
         script.write_text(script.read_text().replace(

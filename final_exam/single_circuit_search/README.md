@@ -1,5 +1,15 @@
 # 单电路独立网格搜索
 
+**LASD v_12 / v_13**：已提供各自的 `configs_pin/models/` 配置与 `configs_pin/search_spaces/` 网格。v_12 使用普通冻结 OP＋下游 v7/LayerNorm；v_13 的 OP 与下游均使用无 HC 的 LASD/LayerNorm。每个电路独立搜索并训练。
+
+```bash
+bash final_exam/single_circuit_search/train_single_pin.sh --dry-run --models \
+  lasd_graph_layer_headwise_detach_pin_v_12 \
+  lasd_graph_layer_headwise_detach_pin_v_13
+```
+
+也可在脚本的 `MODELS` 中选取这两个模型；去掉 `--dry-run` 后提交。新增网格沿用 v7 / v10 的搜索预算：v_12 为 1 个固定 OP 候选＋12 个下游候选，v_13 为 4 个 OP 候选＋12 个下游候选。v_13 的 `op_predictor.lasd.*` 与 `lasd_moe_pin.*` 独立搜索；两者都不支持 HC 流数搜索。[完整定义与入口](../docs/lasd_norm_variants_pin.md)
+
 每个电路独立导入数据、划分 train/val/test、拟合归一化、搜索超参数和训练正式模型。
 一次提交可选多个电路，**每个电路一个 Slurm 数组任务**；任务内部按 MODELS 顺序完成
 各模型的搜索与正式 seeds。同名模型在不同电路可以得到不同的最佳配置。
@@ -19,7 +29,7 @@
 | 并发 | 默认最多两个电路任务；一个任务内部不并行训练模型或参数组合 |
 | Slurm | 沿用 multi_circuit 的 8 CPU、1 GPU、80G 内存、10 天；脚本支持环境变量覆盖 |
 
-支持范围与 `multi_circuit` 的搜索注册表一致，包括 LASD v10/v11。
+支持范围与 `multi_circuit` 的搜索注册表一致，包括 LASD v10/v11 和 v_12/v_13。
 普通 `single_circuit_pin` 和 `multi_circuit` 的默认训练行为保持原样。
 
 ## 配置与启动

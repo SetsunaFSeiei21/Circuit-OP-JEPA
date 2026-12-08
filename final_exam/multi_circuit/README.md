@@ -1,5 +1,15 @@
 # 多电路联合训练（端口级）
 
+**LASD v_12 / v_13**：已提供各自的模型配置与搜索空间。v_12 在 v7 下游模型的残差和之后加入 LayerNorm，配普通冻结 OP；v_13 在 OP 与下游两侧使用同样的无 HC 结构。
+
+```bash
+bash final_exam/multi_circuit/train_multi_pin.sh --dry-run --models \
+  lasd_graph_layer_headwise_detach_pin_v_12 \
+  lasd_graph_layer_headwise_detach_pin_v_13
+```
+
+也可在脚本 `MODELS` 中选择它们；去掉 `--dry-run` 后提交。先按 OP 验证损失选定并冻结 OP，再搜索下游性能模型。默认新增网格的 OP/下游候选数为 v_12：1/12，v_13：4/12；两阶段相加，不做联合笛卡尔积。配置位于 `configs_pin/models/` 和 `configs_pin/search_spaces/`，均以完整模型名命名；v_13 支持独立 `op_predictor.lasd.*`，两者都不搜索 HC 流数。[结构与调用说明](../docs/lasd_norm_variants_pin.md)
+
 **LASD v10/v11**：分别在 v7/v9 性能模型前使用同版本的 LASD OP 预测器，OP 预训练后冻结；多电路支持先按 OP 验证损失搜索，再固定 OP 搜索下游性能参数。[模型、独立配置与两轮搜索说明](../GRAPH_V10_V11_OP_LASD_pin.md)
 
 **OP 预测器独立配置**：依赖 OP 的配置新增 `op_predictor.model` / `op_predictor.training`，可独立设置 OP 的 SE/PE 层数、维度、学习率、batch size、轮数和早停；性能侧仍使用 `model` / `op_transfer`。宽 OP 另有 `op_predictor.width_decoder_pin`。新默认值保持原实验设置，旧配置仍兼容。[完整字段、网格与兼容说明](../../docs/OP_PREDICTOR_CONFIG_ZH.md)
@@ -83,7 +93,7 @@ login04 默认 `/share/software/anaconda3`，环境默认 `newbase`。账户、�
 }
 ```
 
-每个阶段内按笛卡尔积展开。含 OP 预测器的模型可额外设置 `op_grid`，其中使用 `op_predictor.model.*` / `op_predictor.training.*`，v10/v11 还支持 `op_predictor.lasd.*`。先用 OP 验证损失选定 OP，再执行 `grid` 中的下游搜索；两阶段不做笛卡尔积。旧式 `grid` 中的 OP 字段在新建 campaign 时自动分离，已有 campaign 保持其保存的计划。拒绝未知字段、重复候选和未生效字段，例如 MLP 的 heads、ACCFormer 的 decoder_ffn_dim。维度不能整除 heads 或 PE 深度超过 encoder 深度的组合记为 skipped。其它架构约束在共享准备任务中检查，失败则模型数组不启动。每模型最大搜索次数由 `max_trials_per_model` 限制。
+每个阶段内按笛卡尔积展开。含 OP 预测器的模型可额外设置 `op_grid`，其中使用 `op_predictor.model.*` / `op_predictor.training.*`，v10/v11/v_13 还支持 `op_predictor.lasd.*`。先用 OP 验证损失选定 OP，再执行 `grid` 中的下游搜索；两阶段不做笛卡尔积。旧式 `grid` 中的 OP 字段在新建 campaign 时自动分离，已有 campaign 保持其保存的计划。拒绝未知字段、重复候选和未生效字段，例如 MLP 的 heads、ACCFormer 的 decoder_ffn_dim。维度不能整除 heads 或 PE 深度超过 encoder 深度的组合记为 skipped。其它架构约束在共享准备任务中检查，失败则模型数组不启动。每模型最大搜索次数由 `max_trials_per_model` 限制。
 
 MLP 网格默认搜索 `ffn_dim` 和学习率；XGBoost 默认搜索 eta 和 max_depth；其余 baseline 默认搜索 dim 和学习率。它们保留各自原生 readout，没有统一替换成同一个 decoder。
 

@@ -22,7 +22,8 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
 HERE = ROOT / "final_exam/op_test"
-MODEL_NAMES = ("op_device_baseline", "op_device_lasd_v7", "op_device_lasd_v9")
+MODEL_NAMES = ("op_device_baseline", "op_device_lasd_v7", "op_device_lasd_v9",
+               "op_device_lasd_v_12")
 EXCLUDED_PARTS = frozenset({
     "results", "logs", "hpc_logs", "data_cache", "results_pin", "logs_pin",
     "hpc_logs_pin", "cache_pin", "cache", "__pycache__", ".pytest_cache", ".git",

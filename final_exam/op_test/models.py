@@ -1,7 +1,7 @@
-"""Device-level DC OP baselines and the existing LASD v7/v9 fusion mechanisms.
+"""Device-level DC OP baselines and LASD v7/v9/v_12 fusion mechanisms.
 
 Only topology and design parameters enter the encoder. Measured OP is a target,
-never an input. All three models retain the ordinary per-device OP MLP; no
+never an input. All models retain the ordinary per-device OP MLP; no
 metric-query decoder or downstream performance predictor is constructed here.
 """
 from copy import deepcopy
@@ -19,10 +19,12 @@ from final_exam.models.hyper_connection_pin import HyperConnectionPEBlockPin
 from final_exam.models.lasd_moe_pin import _fuse_pe_memories_pin, score_dynamics_pin
 
 
-MODEL_NAMES = ('op_device_baseline', 'op_device_lasd_v7', 'op_device_lasd_v9')
+MODEL_NAMES = ('op_device_baseline', 'op_device_lasd_v7', 'op_device_lasd_v9',
+               'op_device_lasd_v_12')
 _PERFORMANCE_VARIANTS = {
     'op_device_lasd_v7': 'lasd_graph_layer_headwise_detach_pin_v7',
     'op_device_lasd_v9': 'lasd_graph_layer_headwise_detach_pin_v9',
+    'op_device_lasd_v_12': 'lasd_graph_layer_headwise_detach_pin_v_12',
 }
 
 

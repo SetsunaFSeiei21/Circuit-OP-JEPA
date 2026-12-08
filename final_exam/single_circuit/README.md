@@ -1,5 +1,17 @@
 # 单电路实验
 
+## LASD v_12 / v_13（引脚图模型）
+
+这两个模型通过本目录的新入口转交 `single_circuit_pin` 运行；原 `train.sh` 的器件图任务保持不变。
+
+```bash
+bash final_exam/single_circuit/train_lasd_moe_pin.sh --graph-layer-detach-v12-v13 --dry-run
+```
+
+只训练其中一个可改用 `--graph-layer-detach-v12` 或 `--graph-layer-detach-v13`；去掉 `--dry-run` 后提交。电路、seed、配置和资源在 `final_exam/single_circuit_pin/train_lasd_moe_pin.sh` 顶部设置；日志和结果仍位于 `single_circuit_pin/{hpc_logs_pin,logs_pin,results_pin}`。
+
+模型标识为 `lasd_graph_layer_headwise_detach_pin_v_12` 和 `lasd_graph_layer_headwise_detach_pin_v_13`。v_12 在下游使用 v7＋融合后 LayerNorm，OP 预测器保持普通版本；v_13 在 OP 和下游都使用该结构。两者均不使用 HC，OP 训练后冻结。[结构与三种任务入口](../docs/lasd_norm_variants_pin.md)
+
 编辑 `train.sh` 顶部的 `CIRCUITS`、`MODELS`、`SEEDS`、`CONFIG` 和集群设置。每个电路提交一个独立 Slurm 作业，作业内依次训练所选模型和 seed。
 
 ```bash
