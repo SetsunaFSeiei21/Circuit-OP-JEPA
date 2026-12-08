@@ -160,6 +160,9 @@ def main(argv=None):
             raise ValueError('Concurrency and CPU count must be positive')
         campaign = args.campaign.expanduser().resolve()
         record = verify_resume_campaign_pin(campaign, args.kind)
+        if record.get('repair_pin'):
+            script = 'repair_single_pin.sh' if args.kind == 'single' else 'repair_multi_pin.sh'
+            raise ValueError(f'This is a repair campaign; resume it with {script}')
         names = record['circuits' if args.kind == 'single' else 'models']
         indices = select_indices_pin(args.indices, len(names))
         mode = resume_mode_pin(record, args.mode)
