@@ -23,6 +23,7 @@ from final_exam.multi_circuit.config_pin import (
     atomic_pin, digest_pin, expand_staged_grid_pin, init_model_pin, model_config_pin, read_pin,
 )
 from final_exam.multi_circuit.launch_pin import snapshot_pin
+from final_exam.common.resume_campaign_pin import array_spec_pin, select_indices_pin
 
 FORMAT = 'single_circuit_search_pin_v1'
 DEFAULT_CIRCUITS = ['two_stage_folded_opamp', 'Opamp1']
@@ -103,7 +104,9 @@ def verify_campaign_pin(campaign):
     return record
 
 
-def submit_pin(campaign, record, local, dry_run, max_concurrent, resources):
+def submit_pin(campaign, record, local, dry_run, max_concurrent, resources, indices=None):
+    indices = select_indices_pin(indices, len(record['circuits']))
+    array_spec = array_spec_pin(indices, len(record['circuits']), max_concurrent)
     source = campaign / 'source_pin'
     runner = ['bash', str(source / 'final_exam/single_circuit_search/run_single_pin.sh'),
               str(source), record['conda_home'], record['conda_env'], record['code_commit'],
@@ -114,7 +117,8 @@ def submit_pin(campaign, record, local, dry_run, max_concurrent, resources):
             return
         failures = []
         env = {**os.environ, 'JEPA_PYTHON': sys.executable}
-        for index, circuit in enumerate(record['circuits']):
+        for index in indices:
+            circuit = record['circuits'][index]
             result = subprocess.run(runner + ['--index', str(index)], env=env)
             if result.returncode:
                 failures.append(circuit)
@@ -126,7 +130,7 @@ def submit_pin(campaign, record, local, dry_run, max_concurrent, resources):
         f'--output={hpc}/%A_%a_circuit_pin.out', f'--error={hpc}/%A_%a_circuit_pin.err',
         '--nodes=1', '--ntasks=1', f'--cpus-per-task={resources["cpus"]}',
         f'--mem={resources["mem"]}', f'--time={resources["time"]}', '--export=ALL',
-        f'--array=0-{len(record["circuits"])-1}%{max_concurrent}']
+        f'--array={array_spec}']
     if record['device'].startswith('cuda'):
         command.append('--gres=gpu:1')
     for key in ('account', 'partition'):
@@ -143,8 +147,9 @@ def submit_pin(campaign, record, local, dry_run, max_concurrent, resources):
     if not jobid.isdigit():
         raise RuntimeError('Unexpected sbatch output: ' + result.stdout)
     submission = dict(jobs={'circuits': jobid}, mode=record['mode'], campaign=str(campaign),
-        array_circuits={str(i): c for i, c in enumerate(record['circuits'])},
-        models=record['models'], max_concurrent_circuits=max_concurrent)
+        array_circuits={str(i): record['circuits'][i] for i in indices},
+        models=record['models'], max_concurrent_circuits=max_concurrent,
+        resources=dict(resources))
     atomic_pin(hpc / 'submission_latest_pin.json', submission)
     atomic_pin(hpc / f'submission_{time.time_ns()}_pin.json', submission)
 

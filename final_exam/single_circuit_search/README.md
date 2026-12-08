@@ -1,5 +1,7 @@
 # 单电路独立网格搜索
 
+**超时续跑**：新增专用手动续交脚本，支持原 campaign、指定数组索引、资源覆盖和重复作业检查。[使用方法与断点恢复边界](../docs/campaign_resume_pin.md)。
+
 **LASD v_12 / v_13**：已提供各自的 `configs_pin/models/` 配置与 `configs_pin/search_spaces/` 网格。v_12 使用普通冻结 OP＋下游 v7/LayerNorm；v_13 的 OP 与下游均使用无 HC 的 LASD/LayerNorm。每个电路独立搜索并训练。
 
 ```bash

@@ -17,6 +17,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from final_exam.multi_circuit.config_pin import (read_pin, atomic_pin, digest_pin, model_config_pin,
                                                 expand_staged_grid_pin, init_model_pin)
+from final_exam.common.resume_campaign_pin import array_spec_pin, select_indices_pin
 
 
 def snapshot_pin(destination):
@@ -82,10 +83,13 @@ def build_plan_pin(models, circuits, config_dir, protocol_path, seeds, search_se
     return protocol,plan
 
 
-def submit_pin(campaign, record, mode, local, dry_run, max_concurrent, resources):
+def submit_pin(campaign, record, mode, local, dry_run, max_concurrent, resources, indices=None):
+    indices = select_indices_pin(indices, len(record['models']))
+    array_spec = array_spec_pin(indices, len(record['models']), max_concurrent)
     source = campaign/'source_pin'
     hpc = Path(record['hpc_dir'])
     submitted = {}
+    history = hpc / f'submission_{time.time_ns()}_pin.json'
     def runner(action):
         return ['bash',str(source/'final_exam/multi_circuit/run_multi_pin.sh'),str(source),
             record['conda_home'],record['conda_env'],record['code_commit'],action,'--campaign',str(campaign)]
@@ -97,7 +101,7 @@ def submit_pin(campaign, record, mode, local, dry_run, max_concurrent, resources
         env['JEPA_PYTHON'] = sys.executable
         subprocess.run(runner('prepare'),check=True,env=env)
         failures=[]
-        for i in range(len(record['models'])):
+        for i in indices:
             result=subprocess.run(runner('model')+['--index',str(i),'--mode',mode],env=env)
             if result.returncode:failures.append(i)
         subprocess.run(runner('summary'),check=True,env=env)
@@ -114,7 +118,7 @@ def submit_pin(campaign, record, mode, local, dry_run, max_concurrent, resources
         if dependency:
             opts.extend(['--dependency='+dependency, '--kill-on-invalid-dep=yes'])
         if array:
-            opts.append(f'--array=0-{len(record["models"])-1}%{max_concurrent}')
+            opts.append(f'--array={array_spec}')
             if record['device'].startswith('cuda'):opts.append('--gres=gpu:1')
         # sbatch expects a script, not "bash" as executable argument.
         command=opts+runner(action)[1:]
@@ -127,14 +131,17 @@ def submit_pin(campaign, record, mode, local, dry_run, max_concurrent, resources
         jobid=result.stdout.strip().split(';')[0]
         if not jobid.isdigit():raise RuntimeError('Unexpected sbatch output: '+result.stdout)
         submitted[label] = jobid
-        atomic_pin(hpc/'submission_latest_pin.json', dict(jobs=submitted, mode=mode,
-            array_models={str(i): name for i, name in enumerate(record['models'])}))
+        # Persist every accepted job, even if a later sbatch command fails.
+        submission = dict(jobs=dict(submitted), mode=mode, campaign=str(campaign),
+            array_models={str(i): record['models'][i] for i in indices},
+            resources=dict(resources), max_concurrent_model_jobs=max_concurrent,
+            **submitted)
+        atomic_pin(hpc/'submission_latest_pin.json', submission)
+        atomic_pin(history, submission)
         return jobid
     prep=job('prepare','prepare')
     model=job('models','model','afterok:'+prep,True)
     report=job('summary','summary','afterany:'+model)
-    if not dry_run:
-        atomic_pin(hpc/f'submission_{int(time.time())}_pin.json',dict(prepare=prep,models=model,summary=report,mode=mode))
 
 
 def main(argv=None):
