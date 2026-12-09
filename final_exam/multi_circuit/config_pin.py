@@ -5,13 +5,20 @@ import itertools
 import json
 import os
 from pathlib import Path
-from final_exam.run_pin import MODEL_NAMES_PIN, CASCADE_MODELS_PIN, ALL_GATE_MODELS_PIN, WIDTH_MODELS_PIN
+from final_exam.run_pin import (
+    MODEL_NAMES_PIN, BASELINE_MODELS_PIN, MULTI_NORM_BASELINES_PIN,
+    CASCADE_MODELS_PIN, ALL_GATE_MODELS_PIN, WIDTH_MODELS_PIN,
+)
 from final_exam.lasd_moe_registry_pin import (
     GRAPH_LAYER_POWER_MODELS_PIN, LASD_MOE_MODELS_PIN, LASD_OP_VARIANTS_PIN,
     lasd_moe_settings_pin,
 )
 
-BASELINES_PIN = tuple(MODEL_NAMES_PIN[:8])
+BASELINES_PIN = BASELINE_MODELS_PIN
+MULTI_MODEL_ALIASES_PIN = {
+    'multi_accformer': 'multi_accformer_pin',
+    'multi_deepgen_supervised': 'multi_deepgen_supervised_pin',
+}
 ROOT = Path(__file__).resolve().parent
 OP_MODELS_PIN = frozenset(CASCADE_MODELS_PIN) | (frozenset(ALL_GATE_MODELS_PIN) -
     {'device_op_gate_only_base_pin'}) | frozenset(WIDTH_MODELS_PIN) | frozenset(LASD_MOE_MODELS_PIN) | {
@@ -80,6 +87,9 @@ def set_path_pin(config, path, value):
 
 
 def allowed_grid_pin(model):
+    # These variants change normalization only; keep precisely the same active
+    # hyperparameters and absence of OP pretraining as their source baselines.
+    model = MULTI_NORM_BASELINES_PIN.get(model, model)
     if model == 'xgboost_pin':
         return {'final_exam_pin.xgboost.' + k for k in ('num_boost_round', 'eta', 'max_depth',
             'min_child_weight', 'subsample', 'colsample_bytree', 'reg_lambda', 'reg_alpha', 'max_bin')}

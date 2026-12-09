@@ -1,5 +1,29 @@
 # 多电路联合训练（端口级）
 
+**LayerNorm 对照模型**：`multi_accformer_pin` 与 `multi_deepgen_supervised_pin` 分别基于
+`accformer_pin` 与 `deepgen_supervised_pin`，仅将原来的 `MaskedBatchNorm` 替换为沿最后一维
+归一化的 LayerNorm。归一化的位置、残差连接、注意力/池化、MLP、训练目标及数据分批方式均保持原样；
+原模型继续使用原来的归一化。DeepGEN 原有的 LayerNorm 保留，三次 query pooling 不变。
+
+在 `train_multi_pin.sh` 中将需要运行的模型写为：
+
+```bash
+MODELS=(multi_accformer_pin multi_deepgen_supervised_pin)
+```
+
+也可以覆盖脚本中的模型列表进行预览：
+
+```bash
+bash final_exam/multi_circuit/train_multi_pin.sh \
+  --models multi_accformer_pin multi_deepgen_supervised_pin --dry-run
+```
+
+多电路提交入口也接受简写 `multi_accformer`、`multi_deepgen_supervised`，保存结果时统一使用上面的
+`_pin` 名称。两份新模型配置和搜索空间位于 `configs_pin/models/`、`configs_pin/search_spaces/`，
+初始内容复制对应原模型（仅模型名不同），支持的搜索维度也相同。如果在集群上自行修改过旧模型的
+配置或搜索空间，需要将这些设置同步到新模型的对应文件；仓库不会覆盖或自动改写旧配置。
+新增模型默认没有加入脚本的活动模型列表。使用新 campaign 训练；已有 campaign 的源码快照和模型名保持不变。
+
 **补齐失败搜索与 seed**：独立修复实验会补齐搜索后重新选优；赢家不变时复用正式结果，变化时重训全部正式 seed。[修复脚本与结果复用规则](../docs/campaign_repair_pin.md)。
 
 **超时续跑**：新增专用手动续交脚本，支持原 campaign、指定数组索引、资源覆盖和重复作业检查。[使用方法与断点恢复边界](../docs/campaign_resume_pin.md)。

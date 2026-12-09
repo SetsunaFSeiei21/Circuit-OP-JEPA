@@ -5,11 +5,14 @@ from .common import model_config
 from .common_pin import MLPPin,design_input_pin
 from .graph_pin import GATEncoderPin,MeanReadoutPin,DeepGENEncoderPin,DeepGENReadoutPin
 from .accformer_pin import ACCFormerEncoderPin,ACCFormerDecoderPin
+from .multi_norm_pin import (MultiACCFormerEncoderPin,MultiACCFormerDecoderPin,
+                             MultiDeepGENEncoderPin,MultiDeepGENReadoutPin)
 from .gtn_pin import GTNEncoderPin,GTNDecoderPin
 from .zerosim_pin import ZeroSimEncoderPin,make_decoder_pin
 
 TORCH_BASELINES_PIN=('mlp_pin','gat_pin','deepgen_supervised_pin','deepgen_op_pretrained_pin',
-                     'gtn_pin','zerosim_supervised_pin','accformer_pin')
+                     'gtn_pin','zerosim_supervised_pin','accformer_pin',
+                     'multi_accformer_pin','multi_deepgen_supervised_pin')
 
 
 def require_pin_preprocessing(prep):
@@ -31,7 +34,9 @@ def build_encoder_pin(name,config,prep):
     require_pin_preprocessing(prep)
     factories={'gat_pin':GATEncoderPin,'deepgen_supervised_pin':DeepGENEncoderPin,
         'deepgen_op_pretrained_pin':DeepGENEncoderPin,'gtn_pin':GTNEncoderPin,
-        'zerosim_supervised_pin':ZeroSimEncoderPin,'accformer_pin':ACCFormerEncoderPin}
+        'zerosim_supervised_pin':ZeroSimEncoderPin,'accformer_pin':ACCFormerEncoderPin,
+        'multi_accformer_pin':MultiACCFormerEncoderPin,
+        'multi_deepgen_supervised_pin':MultiDeepGENEncoderPin}
     if name not in factories:
         raise ValueError(f'{name!r} is not a pin graph encoder')
     return factories[name](config,prep)
@@ -45,7 +50,8 @@ def build_decoder_pin(name,config,prep):
         return make_decoder_pin(cfg,prep)
     factories={'gat_pin':MeanReadoutPin,'deepgen_supervised_pin':DeepGENReadoutPin,
         'deepgen_op_pretrained_pin':DeepGENReadoutPin,'gtn_pin':GTNDecoderPin,
-        'accformer_pin':ACCFormerDecoderPin}
+        'accformer_pin':ACCFormerDecoderPin,'multi_accformer_pin':MultiACCFormerDecoderPin,
+        'multi_deepgen_supervised_pin':MultiDeepGENReadoutPin}
     if name not in factories:
         raise ValueError(f'{name!r} is not a pin graph decoder')
     return factories[name](cfg,count)

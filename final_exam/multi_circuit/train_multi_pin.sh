@@ -13,6 +13,8 @@ MODELS=(
     gtn_pin
     zerosim_supervised_pin
     accformer_pin
+    # multi_accformer_pin           # ACCFormer with LayerNorm at the original BatchNorm positions
+    # multi_deepgen_supervised_pin  # DeepGEN with LayerNorm at the original BatchNorm positions
     device_op_cascade_pin
     # width_decoder_pin
     # lasd_graph_layer_headwise_detach_pin

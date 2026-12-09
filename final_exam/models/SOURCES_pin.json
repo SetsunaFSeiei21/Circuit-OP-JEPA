@@ -188,6 +188,34 @@
       "implementation": "Explicit pin-node adapter; architecture kernels reused from the attributed device-level implementation",
       "scope": "Single circuit; actual terminal/port token axis and fixed pin schema. No exact original-paper benchmark reproduction claim."
     },
+    "multi_accformer_pin": {
+      "model_id": "multi_accformer_pin",
+      "normalization_variant_of": "accformer_pin",
+      "inherited_attribution": "SOURCES_pin.json:models.accformer_pin",
+      "source_files_pin": [
+        "multi_norm_pin.py:MultiACCFormerEncoderPin",
+        "multi_norm_pin.py:MultiACCFormerDecoderPin",
+        "multi_norm_pin.py:MaskedLayerNormPin"
+      ],
+      "implementation": "Local normalization-only variant of the attributed ACCFormer pin adapter",
+      "normalization": "Replace every MaskedBatchNorm with feature-axis LayerNorm in place; preserve affine initialization and padded-row masking; no running batch statistics.",
+      "architecture": "Original embedding, topology attention, terminal bias, residual paths, width-D FFNs, per-metric query decoder and scalar output are unchanged. Normalization remains at the original pre/post-residual positions.",
+      "scope": "Multi-circuit supervised normalization ablation. No OP pretraining and no claim of exact original-paper reproduction."
+    },
+    "multi_deepgen_supervised_pin": {
+      "model_id": "multi_deepgen_supervised_pin",
+      "normalization_variant_of": "deepgen_supervised_pin",
+      "inherited_attribution": "SOURCES_pin.json:models.deepgen_supervised_pin",
+      "source_files_pin": [
+        "multi_norm_pin.py:MultiDeepGENEncoderPin",
+        "multi_norm_pin.py:MultiDeepGENReadoutPin",
+        "multi_norm_pin.py:MaskedLayerNormPin"
+      ],
+      "implementation": "Local normalization-only variant of the attributed DeepGEN pin adapter",
+      "normalization": "Replace every encoder-MLP and graph-readout MaskedBatchNorm with feature-axis LayerNorm in place; preserve affine initialization and padded-row masking. Existing encoder LayerNorms remain unchanged.",
+      "architecture": "Original GEN messages, learnable temperature, residual paths, 16-by-16 learned query, three attention-pooling passes, and decoder_layers-controlled MLP are unchanged.",
+      "scope": "Multi-circuit supervised normalization ablation. No OP pretraining and no claim of exact original-paper reproduction."
+    },
     "predicted_op_pin": {
       "implementation": "Pin counterpart of the existing OP-transfer method",
       "source_files_pin": [

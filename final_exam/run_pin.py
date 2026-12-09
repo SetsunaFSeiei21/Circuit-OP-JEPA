@@ -47,6 +47,15 @@ MODEL_NAMES_PIN = ('mlp_pin', 'xgboost_pin', 'gat_pin', 'deepgen_supervised_pin'
                'gtn_pin', 'zerosim_supervised_pin', 'accformer_pin', 'predicted_op_pin',
                'student_predicted_op_pin', 'student_predicted_op_distill_pin',
                'op_oracle_pin', 'design_op_oracle_pin')
+# Baseline membership is explicit: later registry additions must not depend on
+# a model's position in MODEL_NAMES_PIN. This module remains stdlib-only.
+MULTI_NORM_BASELINES_PIN = {
+    'multi_accformer_pin': 'accformer_pin',
+    'multi_deepgen_supervised_pin': 'deepgen_supervised_pin',
+}
+BASELINE_MODELS_PIN = ('mlp_pin', 'xgboost_pin', 'gat_pin', 'deepgen_supervised_pin',
+    'deepgen_op_pretrained_pin', 'gtn_pin', 'zerosim_supervised_pin', 'accformer_pin',
+    *MULTI_NORM_BASELINES_PIN)
 GATE_MODELS_PIN = ('device_op_cascade_pin', 'device_op_gate_pin',
                   'device_op_gate_oracle_pin', 'device_op_gate_shuffle_pin',
                   'device_op_gate_only_base_pin', 'device_op_gate_only_pin',
@@ -59,6 +68,7 @@ RECOVERABLE_STAGES_PIN = frozenset(RESUMABLE_MODELS_PIN + (WIDTH_PREDICTOR_PIN,
     'device_op_predictor_pin', 'design_op_oracle_pin', 'device_op_distill_encoder_pin',
     'device_op_distill_readout_pin', 'device_op_supervised_readout_pin') + tuple(LASD_OP_PREDICTOR_NAMES_PIN.values()))
 MODEL_NAMES_PIN += ALL_GATE_MODELS_PIN + WIDTH_MODELS_PIN + LASD_MOE_MODELS_PIN
+MODEL_NAMES_PIN += tuple(MULTI_NORM_BASELINES_PIN)
 CASCADE_MODELS_PIN = frozenset({'predicted_op_pin', 'student_predicted_op_pin', 'student_predicted_op_distill_pin'})
 REFERENCES_PIN = frozenset({'op_oracle_pin', 'design_op_oracle_pin',
                            'device_op_gate_oracle_pin', 'device_op_gate_only_oracle_pin'})
@@ -128,7 +138,7 @@ def validate_request_pin(config, models, seeds, device, smoke=False, *, gate_con
         scope = 'single-circuit search' if single_search else 'joint ID'
         raise ValueError(f'Single-topology shuffle controls are not supported by {scope}')
     overrides = extra.get('model_overrides', {})
-    if set(overrides) - set(MODEL_NAMES_PIN[:8]):
+    if set(overrides) - set(BASELINE_MODELS_PIN):
         raise ValueError('Architecture overrides use baseline IDs; cascades share zerosim_supervised settings')
     if smoke:
         config['op_transfer'] = settings(config)

@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from final_exam.multi_circuit.config_pin import (read_pin, atomic_pin, digest_pin, model_config_pin,
-                                                expand_staged_grid_pin, init_model_pin)
+                                                expand_staged_grid_pin, init_model_pin, MULTI_MODEL_ALIASES_PIN)
 from final_exam.common.resume_campaign_pin import array_spec_pin, select_indices_pin
 
 
@@ -147,7 +147,8 @@ def submit_pin(campaign, record, mode, local, dry_run, max_concurrent, resources
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--circuits',nargs='+',default=['two_stage_folded_opamp','Opamp1'])
-    parser.add_argument('--models',nargs='+',default=['zerosim_supervised_pin','device_op_cascade_pin'])
+    parser.add_argument('--models',nargs='+',type=lambda name: MULTI_MODEL_ALIASES_PIN.get(name, name),
+        default=['zerosim_supervised_pin','device_op_cascade_pin'])
     parser.add_argument('--seeds',nargs='+',type=int)
     parser.add_argument('--search-seed',type=int)
     parser.add_argument('--config-dir',type=Path,default=ROOT/'final_exam/multi_circuit/configs_pin')
@@ -157,7 +158,7 @@ def main(argv=None):
     parser.add_argument('--campaign',type=Path,help='Resume an existing immutable campaign')
     parser.add_argument('--mode',choices=['all','search','train'],default='all')
     parser.add_argument('--fixed-config',action='store_true')
-    parser.add_argument('--init-model')
+    parser.add_argument('--init-model',type=lambda name: MULTI_MODEL_ALIASES_PIN.get(name, name))
     parser.add_argument('--max-concurrent',type=int,default=2)
     parser.add_argument('--device',default='cuda')
     parser.add_argument('--smoke',action='store_true')
