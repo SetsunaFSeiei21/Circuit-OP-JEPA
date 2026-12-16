@@ -29,6 +29,8 @@ class EncoderGradientNormsPin:
             blocks.append(('SCORE_LAYER', 1, router.layer_encoder))
         if hasattr(router, 'order_projections'):
             blocks += [('SCORE_ORDER', i + 1, block) for i, block in enumerate(router.order_projections)]
+        if getattr(model, 'tv_projection', None) is not None:
+            blocks.append(('SCORE_TV', 1, model.tv_projection))
         if model.final_graph_encoder is not None:
             blocks.append(('FINAL', 1, model.final_graph_encoder))
         decoder_norm = getattr(model, 'decoder_input_norm', None)
@@ -161,6 +163,10 @@ def export_lasd_moe_diagnostics_pin(ctx, model, options, directory):
                 if 'graph_layer_context' in spec:
                     keys.append('layer_logits')
                 data = {key: observed[key].detach().cpu() for key in keys}
+                if 'attention_tv' in spec:
+                    data['attention_tv'] = observed['attention_tv'].detach().cpu()
+                    if data['attention_tv'].shape != (*data['valid'].shape, spec['base_layers'], spec['heads']):
+                        raise ValueError('Attention TV axes disagree with the saved contract')
                 if 'attention_powers' in spec:
                     for key in ('power_scores', 'power_differences',
                                 'power_global_statistics', 'power_global_differences'):
@@ -255,9 +261,16 @@ def export_lasd_moe_diagnostics_pin(ctx, model, options, directory):
                                     weight_rows.append(weight_row)
                                 r, t = scores[b, position, layer, head].tolist()
                                 dr, dt = differences[b, position, layer, head].tolist()
-                                score_rows.append(dict(**identity, pe_layer=layer+1, mask=mask,
+                                score_row = dict(**identity, pe_layer=layer+1, mask=mask,
                                     head=head, receive=r, transmit=t, delta_receive=dr,
-                                    delta_transmit=dt, delta_is_boundary_fill=layer == 0))
+                                    delta_transmit=dt, delta_is_boundary_fill=layer == 0)
+                                if 'attention_tv' in spec:
+                                    lag = spec['attention_tv']['lag']
+                                    score_row.update(
+                                        attention_tv=float(data['attention_tv'][b, position, layer, head]),
+                                        tv_lag=lag, tv_reference_pe=layer+1-lag if layer >= lag else None,
+                                        tv_is_boundary_fill=layer < lag)
+                                score_rows.append(score_row)
                         if has_experts:
                             selected = choices[row].tolist()
                             selected_mix = mixing[row].tolist()
@@ -321,10 +334,14 @@ def export_lasd_moe_diagnostics_pin(ctx, model, options, directory):
             'PE layers only; SE and final graph block do not enter the score sequence.',
             'Statistics include GRAPH and native pin tokens; padding is excluded.',
             'R/T measure attention weights, not physical information transfer.',
-            'Diagonal is excluded after original masked softmax without renormalization.',
+            'R/T exclude the diagonal after original masked softmax without renormalization.',
             'First PE delta is boundary zero; same-index heads across layers need not share semantics.',
             'Alternating local/global masks contribute to observed cross-layer changes.',
             'Pre-clip gradient norms in stage history measure full block gradients, not score-path attribution.'])
+    if 'attention_tv' in spec:
+        report['notes'].append(
+            'The scores CSV includes per-head TV over original order-1 distributions with self and GRAPH. '
+            'A missing reference PE is marked as boundary fill. R/T deltas still use adjacent layers.')
     if 'global_context' in spec:
         report['notes'].append(
             'global_scores CSV contains the actual routing graph inputs: mean R, sqrt(population variance R + '

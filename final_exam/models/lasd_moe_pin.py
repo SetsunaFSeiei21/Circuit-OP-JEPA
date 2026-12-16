@@ -12,7 +12,9 @@ Graph v8 combines that multi-order routing with v5's performance-PE HC blocks.
 Graph v9 adds v6's post-sum LayerNorm to v8 before the metric decoder.
 Graph v_12 adds that LayerNorm to v7 without HC. v_13 also uses this no-HC
 LASD/LayerNorm readout in the pretrained, frozen device OP predictor.
+v14a/b add lag-1/2 distribution distances to the v10 performance router.
 """
+from collections import deque
 from copy import deepcopy
 
 import torch
@@ -155,6 +157,9 @@ class LASDMoEModelPin(DeviceOPGateModelPin):
         # RNG and leaves all common encoder/router/decoder weights intact.
         self.decoder_input_norm = (nn.LayerNorm(cfg.dim, eps=1e-5)
             if 'decoder_input_norm' in self.lasd_moe_spec else None)
+        # Created last so the shared weights have exactly v10's initialization.
+        tv = self.lasd_moe_spec.get('attention_tv')
+        self.tv_projection = nn.Linear(tv['input_dim'], cfg.dim, bias=False) if tv else None
 
     @property
     def architecture_contract(self):
@@ -179,12 +184,22 @@ class LASDMoEModelPin(DeviceOPGateModelPin):
         inputs.update(op=values, op_mask=support,
                       op_target_mask=support.any(-1) & inputs['device_mask'])
         observed = []
+        tv_layers = []
+        tv_history = (deque(maxlen=self.lasd_moe_spec['attention_tv']['lag'])
+                      if self.tv_projection is not None else None)
         def observe(index, attention, hidden, mask, valid):
             if index != len(observed):
                 raise ValueError('LASD-MoE PE attention layers are not aligned')
-            observed.append(self.score_extractor(attention, hidden, mask, valid))
+            if tv_history is None:
+                observed.append(self.score_extractor(attention, hidden, mask, valid))
+            else:
+                scores, tv = self.score_extractor(attention, hidden, mask, valid, tv_history=tv_history)
+                observed.append(scores)
+                tv_layers.append(tv)
         memories, padding, masks = self.encoder.forward_fusion_memories(
             inputs, attention_observer=observe, return_self_masks=True)
+        if tv_history is not None:
+            tv_history.clear()
         if len(memories) != len(observed) or len(memories) != self.model_config['cross_layers']:
             raise ValueError('LASD-MoE requires one score and memory per PE layer')
         if any(memory.shape != memories[0].shape for memory in memories):
@@ -215,7 +230,15 @@ class LASDMoEModelPin(DeviceOPGateModelPin):
         # copies may be detached below without detaching the sequential PE chain.
         routing_input = features.detach() if self.lasd_moe_spec['score_detach'] else features
         if 'graph_layer_context' in self.lasd_moe_spec:
-            logits, routing = self.layer_fusion(routing_input, valid, masks[0], return_context=return_scores)
+            extra_state = None
+            if self.tv_projection is not None:
+                # One TV per PE/head, irrespective of the number of R/T powers.
+                attention_tv = torch.stack(tv_layers, dim=2).detach()  # B,N,L,H
+                extra_state = self.tv_projection(attention_tv.flatten(2))
+                if return_scores:
+                    power_diagnostics['attention_tv'] = attention_tv
+            logits, routing = self.layer_fusion(routing_input, valid, masks[0],
+                                                 return_context=return_scores, extra_state=extra_state)
         else:
             logits, routing = self.layer_fusion(routing_input, valid)
         fusion_inputs = memories

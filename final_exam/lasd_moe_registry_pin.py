@@ -24,10 +24,16 @@ GRAPH_LAYER_POWER_HC_MODEL_PIN = 'lasd_graph_layer_headwise_detach_pin_v8'
 GRAPH_LAYER_POWER_HC_NORM_MODEL_PIN = 'lasd_graph_layer_headwise_detach_pin_v9'
 # Complete the multi-order HC x post-sum-LayerNorm ablation without HC.
 GRAPH_LAYER_POWER_NORM_MODEL_PIN = 'lasd_graph_layer_headwise_detach_pin_v_12'
+# The lag is part of the model identity, independent of the matrix-power order K.
+ATTENTION_TV_LAGS_PIN = {
+    'lasd_graph_layer_headwise_detach_pin_v14a': 1,
+    'lasd_graph_layer_headwise_detach_pin_v14b': 2,
+}
 LASD_OP_VARIANTS_PIN = {
     'lasd_graph_layer_headwise_detach_pin_v10': ('lasd_graph_layer_headwise_detach_pin_v7', 'op_device_lasd_v7'),
     'lasd_graph_layer_headwise_detach_pin_v11': ('lasd_graph_layer_headwise_detach_pin_v9', 'op_device_lasd_v9'),
     'lasd_graph_layer_headwise_detach_pin_v_13': (GRAPH_LAYER_POWER_NORM_MODEL_PIN, 'op_device_lasd_v_12'),
+    **{name: (GRAPH_LAYER_POWER_MODEL_PIN, 'op_device_lasd_v7') for name in ATTENTION_TV_LAGS_PIN},
 }
 LASD_OP_PREDICTOR_NAMES_PIN = {
     'op_device_lasd_v7': 'device_op_lasd_v7_predictor_pin',
@@ -94,6 +100,17 @@ def lasd_moe_spec_pin(mode, value, model_config):
         spec.update(mode=mode, downstream_variant=downstream,
                     op_predictor=predictor, op_predictor_training='pretrain_then_freeze',
                     op_predictor_config='op_predictor.model/training/lasd')
+        if mode in ATTENTION_TV_LAGS_PIN:
+            lag = ATTENTION_TV_LAGS_PIN[mode]
+            spec.update(version=14, attention_tv=dict(
+                lag=lag, axes='B,N,L,H', metric='half_l1_over_keys',
+                source='downstream_pe_self_attention_order_1_before_dropout',
+                comparison='same_head_index_each_pe_original_mask',
+                support='include_self_and_graph_exclude_padding',
+                boundary_zero_layers=min(lag, spec['base_layers']),
+                input_dim=spec['base_layers'] * spec['heads'], detach=True,
+                projection='linear_no_bias_added_once_to_order_sum_before_graph_encoder'))
+            spec['graph_layer_context']['input'] = 'multi_order_scores_plus_attention_tv'
         return spec
     options = lasd_moe_settings_pin(value)
     layers, heads = model_config['cross_layers'], model_config['heads']
@@ -269,18 +286,6 @@ def validate_lasd_moe_contract_pin(mode, spec, model_config=None, value=None):
         raise ValueError('Unknown LASD-MoE model')
     if not isinstance(spec, dict):
         raise ValueError('LASD-MoE requires an architecture contract')
-    if mode in LASD_OP_VARIANTS_PIN and model_config is None:
-        downstream, predictor = LASD_OP_VARIANTS_PIN[mode]
-        original = dict(spec)
-        for key in ('downstream_variant', 'op_predictor_training', 'op_predictor_config'):
-            original.pop(key, None)
-        original.update(mode=downstream, op_predictor='ordinary_frozen_device_op_predictor')
-        validate_lasd_moe_contract_pin(downstream, original, value=value)
-        if (spec.get('downstream_variant') != downstream or spec.get('op_predictor') != predictor
-                or spec.get('op_predictor_training') != 'pretrain_then_freeze'
-                or spec.get('op_predictor_config') != 'op_predictor.model/training/lasd'):
-            raise ValueError('LASD OP variant contract disagrees with predictor family')
-        return
     if model_config is None:
         model_config = dict(encoder_layers=spec.get('encoder_layers'),
             cross_layers=spec.get('fusion_layers'), heads=spec.get('heads'),
@@ -291,18 +296,21 @@ def validate_lasd_moe_contract_pin(mode, spec, model_config=None, value=None):
                 or model_config['dim'] % model_config['heads']):
             raise ValueError('Invalid LASD-MoE encoder layout')
         if value is None:
+            # Read the underlying PE settings, then regenerate the *full* variant
+            # contract below, including OP family and downstream-only TV lag.
+            downstream = LASD_OP_VARIANTS_PIN[mode][0] if mode in LASD_OP_VARIANTS_PIN else mode
             graph_layer = mode in GRAPH_LAYER_LASD_MODELS_PIN
             value = dict(n_experts=4 if graph_layer else spec.get('experts'),
                 top_k=2 if graph_layer else spec.get('top_k'),
                 hidden_dim=spec.get('hidden_dim'), dropout=spec.get('dropout'),
                 score_chunk_size=spec.get('score_chunk_size'),
                 checkpoint_scores=spec.get('checkpoint_scores'))
-            if mode in PE_HYPER_LASD_MODELS_PIN:
+            if downstream in PE_HYPER_LASD_MODELS_PIN:
                 hyper = spec.get('hyper_connection')
                 if not isinstance(hyper, dict):
                     raise ValueError('Missing LASD-MoE hyper-connection architecture')
                 value['hyper_connection_streams'] = hyper.get('streams')
-            if mode in GRAPH_LAYER_POWER_MODELS_PIN:
+            if downstream in GRAPH_LAYER_POWER_MODELS_PIN:
                 value['aggregation_distance'] = spec.get('aggregation_distance')
             if mode in (*GLOBAL_HEADWISE_LASD_MOE_MODELS_PIN, *GRAPH_LAYER_LASD_MODELS_PIN):
                 context = spec.get('global_context')

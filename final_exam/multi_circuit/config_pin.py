@@ -10,7 +10,7 @@ from final_exam.run_pin import (
     CASCADE_MODELS_PIN, ALL_GATE_MODELS_PIN, WIDTH_MODELS_PIN,
 )
 from final_exam.lasd_moe_registry_pin import (
-    GRAPH_LAYER_POWER_MODELS_PIN, LASD_MOE_MODELS_PIN, LASD_OP_VARIANTS_PIN,
+    ATTENTION_TV_LAGS_PIN, GRAPH_LAYER_POWER_MODELS_PIN, LASD_MOE_MODELS_PIN, LASD_OP_VARIANTS_PIN,
     lasd_moe_settings_pin,
 )
 
@@ -289,6 +289,13 @@ def init_model_pin(model, config_dir):
     if path.exists() or gridpath.exists():
         raise ValueError('Refusing to overwrite existing model/search configuration')
     atomic_pin(path, cfg)
-    atomic_pin(gridpath, {'grid': {'op_transfer.lr': [0.0001, 0.0003]}} if model != 'xgboost_pin' else
-               {'grid': {'final_exam_pin.xgboost.eta': [0.03, 0.1]}})
+    if model in ATTENTION_TV_LAGS_PIN:
+        space = {'op_grid': {'op_predictor.training.lr': [0.0001, 0.0003],
+                             'op_predictor.lasd.aggregation_distance': [1, 2]},
+                 'grid': {'model.dim': [64, 128], 'lasd_moe_pin.aggregation_distance': [1, 2, 3]}}
+    elif model == 'xgboost_pin':
+        space = {'grid': {'final_exam_pin.xgboost.eta': [0.03, 0.1]}}
+    else:
+        space = {'grid': {'op_transfer.lr': [0.0001, 0.0003]}}
+    atomic_pin(gridpath, space)
     return path, gridpath

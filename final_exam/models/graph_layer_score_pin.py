@@ -47,8 +47,12 @@ class GraphLayerScoreRouterPin(nn.Module):
         safe = features.masked_fill(~valid.unsqueeze(-1), 0.)
         return self.input_projection(safe).masked_fill(~valid.unsqueeze(-1), 0.)
 
-    def forward(self, features, valid, graph_mask, *, return_context=False):
+    def forward(self, features, valid, graph_mask, *, return_context=False, extra_state=None):
         state = self.project_features(features, valid)
+        if extra_state is not None:
+            if extra_state.shape != state.shape:
+                raise ValueError('Additional router input must match projected node features')
+            state = (state + extra_state).masked_fill(~valid.unsqueeze(-1), 0.)
         b, n = valid.shape
         if (graph_mask is None or graph_mask.shape != (b*self.heads, n, n)
                 or graph_mask.device != features.device or not graph_mask.is_floating_point()):

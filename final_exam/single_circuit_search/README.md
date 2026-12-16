@@ -1,5 +1,7 @@
 # 单电路独立网格搜索
 
+**[LASD v14a 与 v14b](../docs/lasd_v14_pin.md)** 在 v10 性能预测阶段加入逐头注意力总变差距离，分别比较相邻 PE 和相隔两层的 PE。OP 预测器沿用 v10。建议用至少 3 个 PE 对比。
+
 **补齐失败搜索与 seed**：独立修复实验会补齐搜索后重新选优；赢家不变时复用正式结果，变化时重训全部正式 seed。[修复脚本与结果复用规则](../docs/campaign_repair_pin.md)。
 
 **超时续跑**：新增专用手动续交脚本，支持原 campaign、指定数组索引、资源覆盖和重复作业检查。[使用方法与断点恢复边界](../docs/campaign_resume_pin.md)。
@@ -33,7 +35,7 @@ bash final_exam/single_circuit_search/train_single_pin.sh --dry-run --models \
 | 并发 | 默认最多两个电路任务；一个任务内部不并行训练模型或参数组合 |
 | Slurm | 沿用 multi_circuit 的 8 CPU、1 GPU、80G 内存、10 天；脚本支持环境变量覆盖 |
 
-支持范围与 `multi_circuit` 的搜索注册表一致，包括 LASD v10/v11 和 v_12/v_13。
+支持范围与 `multi_circuit` 的搜索注册表一致，包括 LASD v10/v11、v_12/v_13 和 v14a/v14b。
 普通 `single_circuit_pin` 和 `multi_circuit` 的默认训练行为保持原样。
 
 ## 配置与启动

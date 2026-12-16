@@ -53,31 +53,55 @@ The v7 observer calls it under no_grad because scores are observations only.
 
 
 class AttentionPowerScoreExtractorPin(AttentionScoreExtractorPin):
-    """v7-only observer. Stop score gradients without detaching the PE main path."""
+    """Observe powers and optionally the distance to a previous PE distribution.
+
+    tv_history is a deque local to one encoder forward. Keep lag sets of Q/K
+    and references to their masks, and recompute prior probabilities by chunk.
+    All PEs in a forward have the same token order and validity.
+    """
     def __init__(self, distance, chunk_size=128, checkpoint_scores=True):
         super().__init__(chunk_size, checkpoint_scores)
         if type(distance) is not int or distance < 1:
             raise ValueError('Aggregation distance must be a positive integer')
         self.distance = distance
 
+    @staticmethod
+    def _rows(prepared, valid, graph, rows):
+        q, k, mask = prepared
+        return _chunk_attention_weights_pin(q[graph, :, rows], k[graph], mask[graph, :, rows],
+                                            valid[graph, rows], valid[graph])
+
     @torch.no_grad()
-    def forward(self, attention, x, mask, valid):
-        if self.distance == 1:
+    def forward(self, attention, x, mask, valid, *, tv_history=None):
+        if self.distance == 1 and tv_history is None:
             # Exact legacy arithmetic (including chunk reduction order) for the v3 control.
             return super().forward(attention, x, mask, valid).unsqueeze(2)
-        q, k, mask = self.prepare_attention(attention, x, mask, valid)
+        current = self.prepare_attention(attention, x, mask, valid)
         b, n = valid.shape
+        previous = None
+        if tv_history is not None:
+            tv = x.new_zeros(b, n, attention.num_heads)
+            if len(tv_history) == tv_history.maxlen:
+                previous = tv_history[0]
+            tv_history.append(current)
         graphs = []
         with torch.autocast(device_type=x.device.type, enabled=False):
-            for graph in range(b):
-                rows = [_chunk_attention_weights_pin(
-                    q[graph:graph+1, :, start:start+self.chunk_size], k[graph:graph+1],
-                    mask[graph:graph+1, :, start:start+self.chunk_size],
-                    valid[graph:graph+1, start:start+self.chunk_size], valid[graph:graph+1])
-                    for start in range(0, n, self.chunk_size)]
+            for index in range(b):
+                graph = slice(index, index + 1)
+                rows = []
+                for start in range(0, n, self.chunk_size):
+                    chunk = slice(start, start + self.chunk_size)
+                    weights = self._rows(current, valid, graph, chunk)
+                    rows.append(weights)
+                    if previous is not None:
+                        # Full order-1 distributions, including self and GRAPH.
+                        # Each PE uses its own support, even for local vs global.
+                        past = self._rows(previous, valid, graph, chunk)
+                        tv[graph, chunk] = (weights - past).abs().sum(-1).transpose(1, 2) * .5
                 base = torch.cat(rows, dim=-2)
                 del rows
                 graphs.append(attention_power_scores_pin(
-                    base, valid[graph:graph+1], self.distance, self.chunk_size)[0])
+                    base, valid[graph], self.distance, self.chunk_size)[0])
                 del base
-        return torch.stack(graphs).to(x.dtype)
+        scores = torch.stack(graphs).to(x.dtype)
+        return scores if tv_history is None else (scores, tv)

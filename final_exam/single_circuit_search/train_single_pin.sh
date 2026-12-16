@@ -29,6 +29,8 @@ MODELS=(
     # lasd_graph_layer_headwise_detach_pin_v11
     # lasd_graph_layer_headwise_detach_pin_v_12
     # lasd_graph_layer_headwise_detach_pin_v_13
+    # lasd_graph_layer_headwise_detach_pin_v14a
+    # lasd_graph_layer_headwise_detach_pin_v14b
 )
 SEARCH_SEED=11
 SEEDS=(17 29 43 102 2026 3407)

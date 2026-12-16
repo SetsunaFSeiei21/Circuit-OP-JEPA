@@ -1,4 +1,4 @@
-"""v7/v8/v9 training, all-order exports, deployment reconstruction and safe resume."""
+"""Multi-order LASD training, diagnostics, reconstruction and exact resume."""
 import csv
 import json
 from unittest.mock import patch
@@ -8,15 +8,17 @@ import torch
 
 from device_jepa.training import state_digest
 from experiments.op_transfer import engine
-from final_exam.lasd_moe_registry_pin import GRAPH_LAYER_POWER_MODELS_PIN
+from final_exam.lasd_moe_registry_pin import ATTENTION_TV_LAGS_PIN, GRAPH_LAYER_POWER_MODELS_PIN
 from final_exam.run_pin import MODEL_NAMES_PIN, load_checkpoint_pin
 from final_exam.tests.test_summary_pin import workbook, text_values
 from final_exam.tests.test_width_decoder_run_pin import setup
 
 
-@pytest.mark.parametrize('mode', GRAPH_LAYER_POWER_MODELS_PIN)
+@pytest.mark.parametrize('mode', [*GRAPH_LAYER_POWER_MODELS_PIN, *ATTENTION_TV_LAGS_PIN])
 def test_train_replay_all_order_diagnostics_excel_and_completed_resume(setup, mode):
     root, cfg, _, config, run = setup
+    if mode in ATTENTION_TV_LAGS_PIN:
+        cfg['model'].update(encoder_layers=5, cross_layers=3)
     cfg['lasd_moe_pin'] = dict(aggregation_distance=3, hidden_dim=12,
         dropout=.1, score_chunk_size=3, diagnostic_samples=2, hyper_connection_streams=3)
     config.write_text(json.dumps(cfg))
@@ -68,9 +70,11 @@ def test_train_replay_all_order_diagnostics_excel_and_completed_resume(setup, mo
     for record in history:
         groups = {g['layer']: g for g in record['encoder_gradients']['layers']}
         assert 'FINAL1' not in groups
-        assert ('DECODER_INPUT_NORM1' in groups) == mode.endswith('_v9')
-        if mode.endswith('_v9'):
+        has_norm = mode.endswith(('_v9', '_v_12'))
+        assert ('DECODER_INPUT_NORM1' in groups) == has_norm
+        if has_norm:
             assert groups['DECODER_INPUT_NORM1']['mean_l2'] > 0
+        assert ('SCORE_TV1' in groups) == (mode in ATTENTION_TV_LAGS_PIN)
         for name in ('SCORE_ORDER1', 'SCORE_ORDER2', 'SCORE_ORDER3', 'SCORE_GRAPH1', 'SCORE_LAYER1'):
             assert groups[name]['mean_l2'] > 0
     sheets = workbook(out / 'summary_pin.xlsx')

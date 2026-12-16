@@ -21,6 +21,7 @@ SEEDS=(17 29 43)
 # v10/v11: v7/v9 downstream plus the matching LASD OP predictor, pretrained then frozen.
 # v_12: v7 plus post-residual LayerNorm, ordinary frozen OP predictor, no HC.
 # v_13: v_12 in both the OP predictor and downstream; pretrain then freeze OP, no HC.
+# v14a/v14b: v10 with downstream attention TV at PE lags 1/2, respectively.
 # op_predictor.model/training/lasd configure OP independently from model/op_transfer/lasd_moe_pin.
 CONFIG="$PROJECT_ROOT/final_exam/configs/lasd_moe_pin.json"
 RAW_ROOT="$PROJECT_ROOT/runs/raw/full_data"
@@ -47,13 +48,13 @@ for argument in "$@"; do
     case "$argument" in
         --dry-run) DRY_RUN=1 ;;
         --smoke) SMOKE=1 ;;
-        --headwise|--headwise-v1|--hyper-connection|--hyper-connection-grad|--global-stats|--graph-layer|--graph-layer-detach|--graph-layer-detach-variants|--graph-layer-detach-v4|--graph-layer-detach-v5|--graph-layer-detach-v6|--graph-layer-detach-v5-v6|--graph-layer-detach-v7|--graph-layer-detach-v8|--graph-layer-detach-v9|--graph-layer-detach-v8-v9|--graph-layer-detach-v10|--graph-layer-detach-v11|--graph-layer-detach-v10-v11|--graph-layer-detach-v12|--graph-layer-detach-v13|--graph-layer-detach-v12-v13)
+        --headwise|--headwise-v1|--hyper-connection|--hyper-connection-grad|--global-stats|--graph-layer|--graph-layer-detach|--graph-layer-detach-variants|--graph-layer-detach-v4|--graph-layer-detach-v5|--graph-layer-detach-v6|--graph-layer-detach-v5-v6|--graph-layer-detach-v7|--graph-layer-detach-v8|--graph-layer-detach-v9|--graph-layer-detach-v8-v9|--graph-layer-detach-v10|--graph-layer-detach-v11|--graph-layer-detach-v10-v11|--graph-layer-detach-v12|--graph-layer-detach-v13|--graph-layer-detach-v12-v13|--graph-layer-detach-v14a|--graph-layer-detach-v14b|--graph-layer-detach-v14a-v14b)
             if [[ -n "$model_preset" && "$model_preset" != "$argument" ]]; then
                 echo 'Select one model preset per submission.' >&2; exit 2
             fi
             model_preset="$argument" ;;
         -h|--help)
-            echo 'Usage: bash final_exam/single_circuit_pin/train_lasd_moe_pin.sh [--headwise | --headwise-v1 | --hyper-connection | --hyper-connection-grad | --global-stats | --graph-layer | --graph-layer-detach | --graph-layer-detach-variants | --graph-layer-detach-v4 | --graph-layer-detach-v5 | --graph-layer-detach-v6 | --graph-layer-detach-v5-v6 | --graph-layer-detach-v7 | --graph-layer-detach-v8 | --graph-layer-detach-v9 | --graph-layer-detach-v8-v9 | --graph-layer-detach-v10 | --graph-layer-detach-v11 | --graph-layer-detach-v10-v11 | --graph-layer-detach-v12 | --graph-layer-detach-v13 | --graph-layer-detach-v12-v13] [--dry-run] [--smoke]'
+            echo 'Usage: bash final_exam/single_circuit_pin/train_lasd_moe_pin.sh [--headwise | --headwise-v1 | --hyper-connection | --hyper-connection-grad | --global-stats | --graph-layer | --graph-layer-detach | --graph-layer-detach-variants | --graph-layer-detach-v4 | --graph-layer-detach-v5 | --graph-layer-detach-v6 | --graph-layer-detach-v5-v6 | --graph-layer-detach-v7 | --graph-layer-detach-v8 | --graph-layer-detach-v9 | --graph-layer-detach-v8-v9 | --graph-layer-detach-v10 | --graph-layer-detach-v11 | --graph-layer-detach-v10-v11 | --graph-layer-detach-v12 | --graph-layer-detach-v13 | --graph-layer-detach-v12-v13 | --graph-layer-detach-v14a | --graph-layer-detach-v14b | --graph-layer-detach-v14a-v14b] [--dry-run] [--smoke]'
             echo 'Edit CIRCUITS, MODELS, SEEDS, CONFIG and cluster settings at the top.'
             echo '--headwise selects lasd_moe_headwise_pin and lasd_moe_headwise_detach_pin for the configured circuits and seeds.'
             echo '--headwise-v1 compares lasd_moe_headwise_pin_v1 and lasd_moe_headwise_detach_pin_v1, with a last-PE residual.'
@@ -77,6 +78,9 @@ for argument in "$@"; do
             echo '--graph-layer-detach-v12 selects lasd_graph_layer_headwise_detach_pin_v_12: v7 plus post-sum LayerNorm, ordinary OP, no HC.'
             echo '--graph-layer-detach-v13 selects lasd_graph_layer_headwise_detach_pin_v_13: no-HC LASD plus LayerNorm in OP and downstream.'
             echo '--graph-layer-detach-v12-v13 runs both new models; OP pretraining remains separate and frozen for downstream training.'
+            echo '--graph-layer-detach-v14a compares downstream PE attention at lag 1 (v10 OP predictor).'
+            echo '--graph-layer-detach-v14b compares downstream PE attention at lag 2 (v10 OP predictor).'
+            echo '--graph-layer-detach-v14a-v14b runs both with shared OP pretraining per seed.'
             echo 'Set lasd_moe_pin.aggregation_distance for v7/v8/v9 (positive integer, default 2); hyper_connection_streams controls v8/v9 HC streams (default 4).'
             echo 'Graph/layer routing uses circuit-masked graph blocks, then per-node depth attention and an H-logit MLP.'
             echo 'Global context uses per-graph/per-PE/per-head mean R, std R, std T and their differences.'
@@ -105,6 +109,10 @@ case "$model_preset" in
     --graph-layer-detach-v11) MODELS=(lasd_graph_layer_headwise_detach_pin_v11) ;;
     --graph-layer-detach-v12) MODELS=(lasd_graph_layer_headwise_detach_pin_v_12) ;;
     --graph-layer-detach-v13) MODELS=(lasd_graph_layer_headwise_detach_pin_v_13) ;;
+    --graph-layer-detach-v14a) MODELS=(lasd_graph_layer_headwise_detach_pin_v14a) ;;
+    --graph-layer-detach-v14b) MODELS=(lasd_graph_layer_headwise_detach_pin_v14b) ;;
+    --graph-layer-detach-v14a-v14b) MODELS=(lasd_graph_layer_headwise_detach_pin_v14a
+                                           lasd_graph_layer_headwise_detach_pin_v14b) ;;
     --graph-layer-detach-v12-v13) MODELS=(lasd_graph_layer_headwise_detach_pin_v_12
                                         lasd_graph_layer_headwise_detach_pin_v_13) ;;
     --graph-layer-detach-v10-v11) MODELS=(lasd_graph_layer_headwise_detach_pin_v10
