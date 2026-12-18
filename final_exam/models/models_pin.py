@@ -1,6 +1,7 @@
 """Explicit pin-level baseline factories; device-only factories remain unchanged."""
 import torch
 from experiments.op_transfer.models import ReadoutModel
+from final_exam.accformer_lasd_registry_pin import ACCFORMER_LASD_PIN
 from .common import model_config
 from .common_pin import MLPPin,design_input_pin
 from .graph_pin import GATEncoderPin,MeanReadoutPin,DeepGENEncoderPin,DeepGENReadoutPin
@@ -12,7 +13,7 @@ from .zerosim_pin import ZeroSimEncoderPin,make_decoder_pin
 
 TORCH_BASELINES_PIN=('mlp_pin','gat_pin','deepgen_supervised_pin','deepgen_op_pretrained_pin',
                      'gtn_pin','zerosim_supervised_pin','accformer_pin',
-                     'multi_accformer_pin','multi_deepgen_supervised_pin')
+                     'multi_accformer_pin','multi_deepgen_supervised_pin',*ACCFORMER_LASD_PIN)
 
 
 def require_pin_preprocessing(prep):
@@ -30,8 +31,30 @@ class PinReadoutModel(ReadoutModel):
         return self.encoder(inputs)
 
 
-def build_encoder_pin(name,config,prep):
+class ACCFormerLASDReadoutPin(PinReadoutModel):
+    """Expose optional routing diagnostics without changing the training API."""
+    @property
+    def architecture_contract(self):
+        return self.encoder.architecture_contract
+
+    def memory(self, batch, *, return_scores=False):
+        if not return_scores:
+            return super().memory(batch)
+        return self.encoder(design_input_pin(batch), return_scores=True)
+
+    def forward(self, batch, *, return_scores=False):
+        if not return_scores:
+            return super().forward(batch)
+        memory, padding, info = self.memory(batch, return_scores=True)
+        return self.decoder(memory, padding), info
+
+
+def build_encoder_pin(name,config,prep,*,lasd_moe_config=None):
     require_pin_preprocessing(prep)
+    if name in ACCFORMER_LASD_PIN:
+        from .accformer_lasd_pin import ACCFormerLASDEncoderPin
+        base, _ = ACCFORMER_LASD_PIN[name]
+        return ACCFormerLASDEncoderPin(name, build_encoder_pin(base,config,prep), lasd_moe_config)
     factories={'gat_pin':GATEncoderPin,'deepgen_supervised_pin':DeepGENEncoderPin,
         'deepgen_op_pretrained_pin':DeepGENEncoderPin,'gtn_pin':GTNEncoderPin,
         'zerosim_supervised_pin':ZeroSimEncoderPin,'accformer_pin':ACCFormerEncoderPin,
@@ -44,6 +67,8 @@ def build_encoder_pin(name,config,prep):
 
 def build_decoder_pin(name,config,prep):
     require_pin_preprocessing(prep)
+    if name in ACCFORMER_LASD_PIN:
+        name = ACCFORMER_LASD_PIN[name][0]
     cfg=model_config(config)
     count=len(prep['feature_spec']['metric_names'])
     if name=='zerosim_supervised_pin':
@@ -57,12 +82,19 @@ def build_decoder_pin(name,config,prep):
     return factories[name](cfg,count)
 
 
-def build_model_pin(name,config,prep):
+def build_model_pin(name,config,prep,*,lasd_moe_config=None):
     require_pin_preprocessing(prep)
     if name=='mlp_pin':
         return MLPPin(config,prep)
     if name not in TORCH_BASELINES_PIN:
         raise ValueError(f'Unknown pin Torch baseline {name!r}')
+    if name in ACCFORMER_LASD_PIN:
+        from .accformer_lasd_pin import ACCFormerLASDEncoderPin
+        # Initialize both native modules first for seed-matched comparisons.
+        base, _ = ACCFORMER_LASD_PIN[name]
+        encoder = build_encoder_pin(base,config,prep)
+        decoder = build_decoder_pin(base,config,prep)
+        return ACCFormerLASDReadoutPin(ACCFormerLASDEncoderPin(name,encoder,lasd_moe_config),decoder)
     return PinReadoutModel(build_encoder_pin(name,config,prep),build_decoder_pin(name,config,prep))
 
 

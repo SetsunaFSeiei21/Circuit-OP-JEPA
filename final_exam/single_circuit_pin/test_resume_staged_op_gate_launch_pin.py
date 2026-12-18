@@ -207,7 +207,7 @@ class ResumeStagedGateLauncherTests(unittest.TestCase):
                         self.root / 'final_exam/low_rank_registry_pin.py')
         shutil.copyfile(FINAL_ROOT / 'lasd_moe_registry_pin.py',
                         self.root / 'final_exam/lasd_moe_registry_pin.py')
-        for name in ('shared_decoder_registry_pin.py', 'lasd_registry_pin.py'):
+        for name in ('shared_decoder_registry_pin.py', 'lasd_registry_pin.py', 'accformer_lasd_registry_pin.py'):
             shutil.copyfile(FINAL_ROOT / name, self.root / 'final_exam' / name)
         # The shell must submit the existing root-aware Slurm wrapper, never
         # calculate the repository from the eventual /var/spool script path.
@@ -225,6 +225,21 @@ class ResumeStagedGateLauncherTests(unittest.TestCase):
                            SLURM_MEM='80G')
         environment.pop('RESUME_FROM', None)
         return source, training, script, environment
+
+    def test_accformer_lasd_resume_is_read_only_for_both_normalizations(self):
+        source, training, script, environment = self.bash_fixture('exit 99')
+        path = training / 'run_pin.json'
+        metadata = json.loads(path.read_text())
+        metadata['models'] = [f'{base}_v{v}' for base in ('accformer_pin', 'multi_accformer_pin')
+                              for v in (2, 3, 4)]
+        path.write_text(json.dumps(metadata))
+        before = self.snapshot(self.root)
+        self.assertEqual(self.inspect(source)['models'], metadata['models'])
+        result = subprocess.run(['bash', str(script), str(source), '--dry-run'],
+                                env=environment, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(str(training), result.stdout)
+        self.assertEqual(self.snapshot(self.root), before)
 
     def test_wide_readout_resume_script_accepts_both_predictor_families(self):
         source, training, _, environment = self.bash_fixture('exit 99')

@@ -1,5 +1,7 @@
 # final_exam 端口级第一阶段
 
+**[ACCFormer v2、v3、v4](docs/accformer_lasd_pin.md)** 将 LASD 应用于全部 ACCFormer Encoder 层，保留指标查询 Decoder。两套归一化版本均直接预测性能，无需 OP 预训练。
+
 **[LASD v15](docs/lasd_v15_pin.md)** 沿用 v10 的 OP 预测器和打分器。下游 Decoder 只接收逐头加权和，反向通过直通估计把梯度传给最后一层 PE。
 
 **[LASD v14a 与 v14b](docs/lasd_v14_pin.md)** 在 v10 性能预测阶段加入逐头注意力总变差距离，分别比较相邻 PE 和相隔两层的 PE。OP 预测器沿用 v10。建议用至少 3 个 PE 对比。

@@ -14,6 +14,12 @@ MODELS=(
     zerosim_supervised_pin
     accformer_pin
     # multi_accformer_pin           # ACCFormer with LayerNorm at the original BatchNorm positions
+    # accformer_pin_v2
+    # accformer_pin_v3
+    # accformer_pin_v4
+    # multi_accformer_pin_v2
+    # multi_accformer_pin_v3
+    # multi_accformer_pin_v4
     # multi_deepgen_supervised_pin  # DeepGEN with LayerNorm at the original BatchNorm positions
     device_op_cascade_pin
     # width_decoder_pin

@@ -22,6 +22,7 @@ from final_exam.staged_gate_registry_pin import FUSION_STAGED_GATE_MODELS_PIN, s
 from final_exam.width_registry_pin import ALL_WIDTH_MODELS_PIN as WIDTH_MODELS_PIN, validate_width_contract_pin
 from final_exam.low_rank_registry_pin import LOW_RANK_MODELS_PIN, low_rank_spec_pin
 from final_exam.shared_decoder_registry_pin import SHARED_DECODER_MODELS_PIN, shared_decoder_spec_pin
+from final_exam.accformer_lasd_registry_pin import ACCFORMER_LASD_PIN, accformer_lasd_spec_pin
 from final_exam.lasd_registry_pin import ALL_LASD_MODELS_PIN as LASD_MODELS_PIN, lasd_spec_pin
 from final_exam.lasd_moe_registry_pin import LASD_MOE_MODELS_PIN, validate_lasd_moe_contract_pin
 from final_exam.gate_version_registry_pin import (
@@ -129,7 +130,8 @@ def _gate_version(mode):
 
 def _require_pin_mode(mode):
     if (not isinstance(mode, str) or len(mode) <= 4
-            or not (mode.endswith('_pin') or mode in VERSIONED_GATE_MODELS_PIN or mode in LASD_MOE_MODELS_PIN)):
+            or not (mode.endswith('_pin') or mode in VERSIONED_GATE_MODELS_PIN
+                    or mode in LASD_MOE_MODELS_PIN or mode in ACCFORMER_LASD_PIN)):
         raise ValueError('Pin reports require every model name to end in _pin or use a registered versioned model name')
 
 
@@ -462,6 +464,12 @@ def _configuration_sheet(directory, config, run, results, *, allow_incomplete):
                 if record['mode'] == mode and record['seed'] == seed:
                     validate_lasd_moe_contract_pin(mode, record['report'].get('lasd_moe_pin'),
                                                   model_config, value.get('lasd_moe_pin'))
+        if mode in ACCFORMER_LASD_PIN:
+            expected = accformer_lasd_spec_pin(mode, value['model'], value.get('lasd_moe_pin'))
+            for record in results:
+                if record['mode'] == mode and record['seed'] == seed:
+                    if record['report'].get('accformer_lasd_pin') != expected:
+                        raise ValueError(f'ACCFormer LASD report disagrees with saved configuration: {path}')
         documents.append((mode, seed, path, value))
     if missing and not allow_incomplete:
         raise ValueError(f'Missing per-model effective configurations: {missing}')

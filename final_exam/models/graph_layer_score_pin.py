@@ -12,9 +12,11 @@ from device_jepa.model import EncoderBlock
 
 
 class GraphLayerScoreRouterPin(nn.Module):
-    def __init__(self, input_dim, cfg, *, hidden_dim=128, dropout=0.):
+    def __init__(self, input_dim, cfg, *, hidden_dim=128, dropout=0., layer_count=None):
         super().__init__()
-        self.input_dim, self.layers, self.heads = input_dim, cfg.cross_layers, cfg.heads
+        self.input_dim, self.heads = input_dim, cfg.heads
+        # PE-based callers select only fusion layers. ACCFormer uses its full depth.
+        self.layers = cfg.cross_layers if layer_count is None else layer_count
         self.dim = cfg.dim
         self.input_projection = nn.Sequential(
             nn.Linear(input_dim, hidden_dim), nn.GELU(), nn.Dropout(dropout),
@@ -59,7 +61,7 @@ class GraphLayerScoreRouterPin(nn.Module):
             raise ValueError('Graph context requires the original per-head additive circuit mask')
         memories = []
         for block in self.graph_blocks:
-            # Reuse the native circuit mask, including self/GRAPH/padding and role bias.
+            # The caller supplies the circuit mask for its own token layout.
             state = block(state, graph_mask, None, None, valid)
             memories.append(state)
         graph_states = torch.stack(memories, dim=2)  # B,N,L,D, retained in depth order.
@@ -74,11 +76,11 @@ class GraphLayerScoreRouterPin(nn.Module):
 
 class MultiOrderGraphLayerScoreRouterPin(GraphLayerScoreRouterPin):
     """Independent order MLPs -> sum -> ONE existing graph/depth router."""
-    def __init__(self, input_dim, cfg, *, distance, hidden_dim=128, dropout=0.):
+    def __init__(self, input_dim, cfg, *, distance, hidden_dim=128, dropout=0., layer_count=None):
         if type(distance) is not int or distance < 1:
             raise ValueError('Aggregation distance must be a positive integer')
         # Initialize all common parameters first, in the same order as v3.
-        super().__init__(input_dim, cfg, hidden_dim=hidden_dim, dropout=dropout)
+        super().__init__(input_dim, cfg, hidden_dim=hidden_dim, dropout=dropout, layer_count=layer_count)
         self.distance = distance
         self.additional_input_projections = nn.ModuleList(nn.Sequential(
             nn.Linear(input_dim, hidden_dim), nn.GELU(), nn.Dropout(dropout),

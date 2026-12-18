@@ -5,6 +5,7 @@ import itertools
 import json
 import os
 from pathlib import Path
+from final_exam.accformer_lasd_registry_pin import ACCFORMER_LASD_PIN
 from final_exam.run_pin import (
     MODEL_NAMES_PIN, BASELINE_MODELS_PIN, MULTI_NORM_BASELINES_PIN,
     CASCADE_MODELS_PIN, ALL_GATE_MODELS_PIN, WIDTH_MODELS_PIN,
@@ -87,6 +88,15 @@ def set_path_pin(config, path, value):
 
 
 def allowed_grid_pin(model):
+    if model in ACCFORMER_LASD_PIN:
+        # ACCFormer's encoder depth sets the number of fused layers. The
+        # additional graph/depth router uses ffn_dim but has no OP or PE stage.
+        base, version = ACCFORMER_LASD_PIN[model]
+        result = allowed_grid_pin(base) | {'model.ffn_dim', 'lasd_moe_pin.hidden_dim',
+                                          'lasd_moe_pin.dropout', 'lasd_moe_pin.aggregation_distance'}
+        if version == 3:
+            result.add('lasd_moe_pin.hyper_connection_streams')
+        return result
     # These variants change normalization only; keep precisely the same active
     # hyperparameters and absence of OP pretraining as their source baselines.
     model = MULTI_NORM_BASELINES_PIN.get(model, model)
@@ -169,6 +179,8 @@ def expand_grid_pin(model, config, space, *, defer_transfer_compatibility=False)
         params = dict(zip(grid, values))
         for path, value in params.items():
             set_path_pin(cfg, path, value)
+        if model in ACCFORMER_LASD_PIN:
+            lasd_moe_settings_pin(cfg.get('lasd_moe_pin'))
         m = cfg['model']
         if any(type(m[k]) is not int or m[k] < 1 for k in ('dim', 'heads', 'cross_layers', 'encoder_layers')):
             raise ValueError('Dimensions, heads and depths must be positive integers')
@@ -279,6 +291,11 @@ def init_model_pin(model, config_dir):
     cfg = read_pin(ROOT/'configs_pin'/'template_pin.json')
     cfg['final_exam_pin']['models'] = [model]
     materialize_op_predictor_pin(cfg, model)
+    if model in ACCFORMER_LASD_PIN:
+        cfg['model']['cross_layers'] = 1  # Unused ACCFormer compatibility field.
+        cfg['lasd_moe_pin']['aggregation_distance'] = 2
+        if ACCFORMER_LASD_PIN[model][1] != 3:
+            cfg['lasd_moe_pin'].pop('hyper_connection_streams', None)
     if model in GRAPH_LAYER_POWER_MODELS_PIN or model in LASD_OP_VARIANTS_PIN:
         cfg['lasd_moe_pin']['aggregation_distance'] = 2
     if model in ('lasd_graph_layer_headwise_detach_pin_v_12',
@@ -289,7 +306,9 @@ def init_model_pin(model, config_dir):
     if path.exists() or gridpath.exists():
         raise ValueError('Refusing to overwrite existing model/search configuration')
     atomic_pin(path, cfg)
-    if model in ATTENTION_TV_LAGS_PIN or model == GRAPH_LAYER_STE_MODEL_PIN:
+    if model in ACCFORMER_LASD_PIN:
+        space = {'grid': {'model.dim': [64, 128], 'lasd_moe_pin.aggregation_distance': [1, 2, 3]}}
+    elif model in ATTENTION_TV_LAGS_PIN or model == GRAPH_LAYER_STE_MODEL_PIN:
         space = {'op_grid': {'op_predictor.training.lr': [0.0001, 0.0003],
                              'op_predictor.lasd.aggregation_distance': [1, 2]},
                  'grid': {'model.dim': [64, 128], 'lasd_moe_pin.aggregation_distance': [1, 2, 3]}}

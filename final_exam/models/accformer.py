@@ -41,12 +41,17 @@ class ACCEncoderBlock(nn.Module):
         self.terminal_bias = nn.Linear(edge_dim, cfg.heads, bias=False)
         _initialize_block(self.attention, self.ffn)
 
-    def forward(self, nodes, allowed, edge_roles, valid):
+    def attention_update(self, nodes, allowed, edge_roles, valid, observer=None):
         normalized = self.norm1(nodes, valid)
         mask = self.terminal_bias(edge_roles).permute(0, 3, 1, 2)
         mask = mask.masked_fill(~allowed[:, None], -torch.inf).flatten(0, 1)
-        attended = self.attention(normalized, normalized, normalized,
-                                  attn_mask=mask, need_weights=False)[0] + nodes
+        if observer is not None:
+            observer(self.attention, normalized, mask, valid)
+        return self.attention(normalized, normalized, normalized,
+                              attn_mask=mask, need_weights=False)[0]
+
+    def forward(self, nodes, allowed, edge_roles, valid, *, observer=None):
+        attended = self.attention_update(nodes, allowed, edge_roles, valid, observer) + nodes
         output = self.ffn(self.norm2(attended, valid)) + attended
         return output.masked_fill(~valid.unsqueeze(-1), 0.)
 

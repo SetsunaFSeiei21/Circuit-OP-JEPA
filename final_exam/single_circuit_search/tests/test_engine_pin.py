@@ -12,6 +12,7 @@ import torch
 
 from device_jepa.training import state_digest
 from experiments.op_transfer import engine
+from final_exam.accformer_lasd_registry_pin import ACCFORMER_LASD_PIN
 from final_exam.multi_circuit.config_pin import atomic_pin, digest_pin, expand_staged_grid_pin, read_pin
 from final_exam.multi_circuit.context_pin import MultiCircuitContextPin
 from final_exam.multi_circuit.worker_pin import prepare_pin, model_worker_pin, run_task_pin
@@ -43,7 +44,7 @@ def single(tmp_path):
     'mlp_pin', 'xgboost_pin', 'gat_pin', 'deepgen_supervised_pin', 'deepgen_op_pretrained_pin',
     'gtn_pin', 'zerosim_supervised_pin', 'accformer_pin', 'device_op_cascade_pin',
     'lasd_graph_layer_headwise_detach_pin_v10', 'lasd_graph_layer_headwise_detach_pin_v11',
-    'lasd_graph_layer_headwise_detach_pin_v15',
+    'lasd_graph_layer_headwise_detach_pin_v15', *ACCFORMER_LASD_PIN,
 ])
 def test_single_search_replay_test_isolation_and_explicit_identity(single, name):
     data, cfg, _, _, root, run = single

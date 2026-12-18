@@ -1052,6 +1052,80 @@
       "performance_readout": "Per-PE independent MLP of node memory and per-head R/T and same-head-index delta; independent metric queries; concatenate decoder features into original MoE",
       "op_readout": "Unchanged device_op_predictor_pin trained first then frozen",
       "scope": "Single-circuit pin performance experiment. No gates, graph pooling, head averaging, query recurrence or physical information-flow claim."
+    },
+    "accformer_pin_v2": {
+      "model_id": "accformer_pin_v2",
+      "inherited_attribution": "SOURCES_pin.json:models.accformer_pin",
+      "source_files_pin": [
+        "accformer_lasd_pin.py:ACCFormerLASDEncoderPin",
+        "graph_layer_score_pin.py:MultiOrderGraphLayerScoreRouterPin",
+        "attention_power_score_pin.py:AttentionPowerScoreExtractorPin"
+      ],
+      "implementation": "Local ACCFormer extension using the performance-stage LASD design of v10.",
+      "architecture": "All encoder layers contribute detached pin features to per-head depth fusion. Add the last state before native metric decoding.",
+      "scope": "Supervised performance prediction from pin topology and design inputs. No OP prediction or measured OP."
+    },
+    "accformer_pin_v3": {
+      "model_id": "accformer_pin_v3",
+      "inherited_attribution": "SOURCES_pin.json:models.accformer_pin",
+      "source_files_pin": [
+        "accformer_lasd_pin.py:ACCFormerLASDEncoderPin",
+        "graph_layer_score_pin.py:MultiOrderGraphLayerScoreRouterPin",
+        "attention_power_score_pin.py:AttentionPowerScoreExtractorPin",
+        "hyper_connection_pin.py:HyperConnectionPin"
+      ],
+      "implementation": "Local ACCFormer extension using the performance-stage LASD design of v11.",
+      "architecture": "All encoder layers contribute detached pin features to per-head depth fusion. Use Hyper-Connections in attention and FFN, then LayerNorm on the final state plus fusion.",
+      "scope": "Supervised performance prediction from pin topology and design inputs. No OP prediction or measured OP."
+    },
+    "accformer_pin_v4": {
+      "model_id": "accformer_pin_v4",
+      "inherited_attribution": "SOURCES_pin.json:models.accformer_pin",
+      "source_files_pin": [
+        "accformer_lasd_pin.py:ACCFormerLASDEncoderPin",
+        "graph_layer_score_pin.py:MultiOrderGraphLayerScoreRouterPin",
+        "attention_power_score_pin.py:AttentionPowerScoreExtractorPin"
+      ],
+      "implementation": "Local ACCFormer extension using the performance-stage LASD design of v15.",
+      "architecture": "All encoder layers contribute detached pin features to per-head depth fusion. Use fusion alone with a straight-through gradient to the last state.",
+      "scope": "Supervised performance prediction from pin topology and design inputs. No OP prediction or measured OP."
+    },
+    "multi_accformer_pin_v2": {
+      "model_id": "multi_accformer_pin_v2",
+      "inherited_attribution": "SOURCES_pin.json:models.multi_accformer_pin",
+      "source_files_pin": [
+        "accformer_lasd_pin.py:ACCFormerLASDEncoderPin",
+        "graph_layer_score_pin.py:MultiOrderGraphLayerScoreRouterPin",
+        "attention_power_score_pin.py:AttentionPowerScoreExtractorPin"
+      ],
+      "implementation": "Local ACCFormer extension using the performance-stage LASD design of v10.",
+      "architecture": "All encoder layers contribute detached pin features to per-head depth fusion. Add the last state before native metric decoding.",
+      "scope": "Supervised performance prediction from pin topology and design inputs. No OP prediction or measured OP."
+    },
+    "multi_accformer_pin_v3": {
+      "model_id": "multi_accformer_pin_v3",
+      "inherited_attribution": "SOURCES_pin.json:models.multi_accformer_pin",
+      "source_files_pin": [
+        "accformer_lasd_pin.py:ACCFormerLASDEncoderPin",
+        "graph_layer_score_pin.py:MultiOrderGraphLayerScoreRouterPin",
+        "attention_power_score_pin.py:AttentionPowerScoreExtractorPin",
+        "hyper_connection_pin.py:HyperConnectionPin"
+      ],
+      "implementation": "Local ACCFormer extension using the performance-stage LASD design of v11.",
+      "architecture": "All encoder layers contribute detached pin features to per-head depth fusion. Use Hyper-Connections in attention and FFN, then LayerNorm on the final state plus fusion.",
+      "scope": "Supervised performance prediction from pin topology and design inputs. No OP prediction or measured OP."
+    },
+    "multi_accformer_pin_v4": {
+      "model_id": "multi_accformer_pin_v4",
+      "inherited_attribution": "SOURCES_pin.json:models.multi_accformer_pin",
+      "source_files_pin": [
+        "accformer_lasd_pin.py:ACCFormerLASDEncoderPin",
+        "graph_layer_score_pin.py:MultiOrderGraphLayerScoreRouterPin",
+        "attention_power_score_pin.py:AttentionPowerScoreExtractorPin"
+      ],
+      "implementation": "Local ACCFormer extension using the performance-stage LASD design of v15.",
+      "architecture": "All encoder layers contribute detached pin features to per-head depth fusion. Use fusion alone with a straight-through gradient to the last state.",
+      "scope": "Supervised performance prediction from pin topology and design inputs. No OP prediction or measured OP."
     }
   }
 }

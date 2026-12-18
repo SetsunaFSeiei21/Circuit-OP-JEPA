@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 import torch
 from device_jepa.data import synthetic_dataset, build_manifest, dataset_fingerprint, _canonical
+from final_exam.accformer_lasd_registry_pin import ACCFORMER_LASD_PIN
 from final_exam.run_pin import run_experiment_pin, load_checkpoint_pin, validate_request_pin
 from final_exam.tests.test_run_pin import tiny_inputs
 from final_exam.multi_circuit.context_pin import MultiCircuitContextPin
@@ -46,7 +47,8 @@ MODELS = ['mlp_pin','xgboost_pin','gat_pin','deepgen_supervised_pin','deepgen_op
           'gtn_pin','zerosim_supervised_pin','accformer_pin','device_op_cascade_pin','width_decoder_pin',
           'width_decoder_op_pin','predicted_op_pin','student_predicted_op_pin','student_predicted_op_distill_pin',
           'op_oracle_pin','design_op_oracle_pin','lasd_graph_layer_headwise_detach_pin',
-          *[f'lasd_graph_layer_headwise_detach_pin_v{i}' for i in (1,2,3,4,5,6,7,8,9,15)]]
+          *[f'lasd_graph_layer_headwise_detach_pin_v{i}' for i in (1,2,3,4,5,6,7,8,9,15)],
+          *ACCFORMER_LASD_PIN]
 
 
 @pytest.mark.parametrize('name', MODELS)

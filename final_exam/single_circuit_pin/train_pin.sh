@@ -9,6 +9,12 @@ CIRCUITS=(Opamp1)
 MODELS=(
     mlp_pin xgboost_pin gat_pin deepgen_supervised_pin deepgen_op_pretrained_pin gtn_pin
     zerosim_supervised_pin accformer_pin
+    # accformer_pin_v2
+    # accformer_pin_v3
+    # accformer_pin_v4
+    # multi_accformer_pin_v2
+    # multi_accformer_pin_v3
+    # multi_accformer_pin_v4
     predicted_op_pin student_predicted_op_pin student_predicted_op_distill_pin
     op_oracle_pin design_op_oracle_pin
 )
@@ -34,12 +40,25 @@ SLURM_MAIL_TYPE="${SLURM_MAIL_TYPE:-BEGIN,END,FAIL}"
 
 DRY_RUN=0
 SMOKE=0
+model_preset=""
 for argument in "$@"; do
     case "$argument" in
         --dry-run) DRY_RUN=1 ;;
         --smoke) SMOKE=1 ;;
+        --accformer-v[234]|--multi-accformer-v[234])
+            if [[ -n "$model_preset" && "$model_preset" != "$argument" ]]; then
+                echo 'Select one ACCFormer preset per submission.' >&2; exit 2
+            fi
+            model_preset="$argument"
+            if [[ "$argument" == --multi-* ]]; then
+                MODELS=("multi_accformer_pin_${argument##*-}")
+            else
+                MODELS=("accformer_pin_${argument##*-}")
+            fi ;;
         -h|--help)
-            echo 'Usage: bash final_exam/single_circuit_pin/train_pin.sh [--dry-run] [--smoke]'
+            echo 'Usage: bash final_exam/single_circuit_pin/train_pin.sh [--dry-run] [--smoke] [preset]'
+            echo 'Use --accformer-v2, --accformer-v3 or --accformer-v4 for ACCFormer + LASD with BatchNorm.'
+            echo 'Use --multi-accformer-v2, --multi-accformer-v3 or --multi-accformer-v4 for the LayerNorm variants.'
             echo 'Edit CIRCUITS, MODELS, SEEDS, CONFIG and cluster settings at the top.'
             echo 'Each circuit submits an independent job. --dry-run creates no output directories.'
             echo '--smoke shortens training; dataset.max_samples_per_circuit controls sample count.'

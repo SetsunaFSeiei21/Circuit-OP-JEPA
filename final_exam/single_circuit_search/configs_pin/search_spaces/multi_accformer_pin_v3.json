@@ -1,0 +1,13 @@
+{
+  "grid": {
+    "model.dim": [
+      64,
+      128
+    ],
+    "lasd_moe_pin.aggregation_distance": [
+      1,
+      2,
+      3
+    ]
+  }
+}

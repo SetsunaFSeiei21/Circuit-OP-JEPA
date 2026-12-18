@@ -22,11 +22,12 @@ from final_exam.common.launch_pin import directory_name, run_logged, save_json, 
 from final_exam.staged_gate_registry_pin import ALL_STAGED_GATE_MODELS_PIN
 from final_exam.gate_version_registry_pin import VERSIONED_JOINT_GATE_MODELS_PIN
 from final_exam.width_registry_pin import ALL_WIDTH_MODELS_PIN as WIDTH_MODELS_PIN
+from final_exam.accformer_lasd_registry_pin import ACCFORMER_LASD_PIN
 from final_exam.lasd_moe_registry_pin import LASD_MOE_MODELS_PIN
 
 
 STAGED_MODELS = frozenset(ALL_STAGED_GATE_MODELS_PIN + VERSIONED_JOINT_GATE_MODELS_PIN
-    + WIDTH_MODELS_PIN + LASD_MOE_MODELS_PIN + ('device_op_cascade_pin',))
+    + WIDTH_MODELS_PIN + LASD_MOE_MODELS_PIN + tuple(ACCFORMER_LASD_PIN) + ('device_op_cascade_pin',))
 _SOURCE_IDENTITY = (
     'source_training_output', 'source_run', 'configuration_source', 'manifest_source',
     'data_path', 'dataset_fingerprint', 'circuit', 'models', 'seeds', 'smoke',
@@ -66,7 +67,7 @@ def inspect_source(source):
     models, seeds = record.get('models'), record.get('seeds')
     if (not isinstance(models, list) or not models or any(not isinstance(m, str) for m in models)
             or len(set(models)) != len(models) or set(models) - STAGED_MODELS):
-        raise ValueError('Resume supports registered pin gates, wide decoders, LASD-MoE and their cascade baseline')
+        raise ValueError('Resume supports registered pin gates, wide decoders, LASD-MoE, ACCFormer LASD and the cascade baseline')
     if (not isinstance(seeds, list) or not seeds
             or any(type(seed) is not int or not 0 <= seed < 2**32 for seed in seeds)
             or len(set(seeds)) != len(seeds)):

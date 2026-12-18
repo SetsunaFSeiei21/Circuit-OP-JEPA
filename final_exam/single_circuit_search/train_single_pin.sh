@@ -13,6 +13,12 @@ MODELS=(
     gtn_pin
     zerosim_supervised_pin
     accformer_pin
+    # accformer_pin_v2
+    # accformer_pin_v3
+    # accformer_pin_v4
+    # multi_accformer_pin_v2
+    # multi_accformer_pin_v3
+    # multi_accformer_pin_v4
     device_op_cascade_pin
     # width_decoder_pin
     # lasd_graph_layer_headwise_detach_pin

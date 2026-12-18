@@ -26,6 +26,7 @@ from final_exam.low_rank_registry_pin import LOW_RANK_MODELS_PIN, low_rank_setti
 from final_exam.shared_decoder_registry_pin import (
     SHARED_DECODER_MODELS_PIN, shared_decoder_settings_pin, shared_decoder_spec_pin,
 )
+from final_exam.accformer_lasd_registry_pin import ACCFORMER_LASD_PIN
 from final_exam.lasd_registry_pin import ALL_LASD_MODELS_PIN as LASD_MODELS_PIN, lasd_settings_pin
 from final_exam.lasd_moe_registry_pin import (
     LASD_MOE_MODELS_PIN, LASD_OP_VARIANTS_PIN, LASD_OP_PREDICTOR_NAMES_PIN, lasd_moe_settings_pin,
@@ -55,7 +56,7 @@ MULTI_NORM_BASELINES_PIN = {
 }
 BASELINE_MODELS_PIN = ('mlp_pin', 'xgboost_pin', 'gat_pin', 'deepgen_supervised_pin',
     'deepgen_op_pretrained_pin', 'gtn_pin', 'zerosim_supervised_pin', 'accformer_pin',
-    *MULTI_NORM_BASELINES_PIN)
+    *MULTI_NORM_BASELINES_PIN, *ACCFORMER_LASD_PIN)
 GATE_MODELS_PIN = ('device_op_cascade_pin', 'device_op_gate_pin',
                   'device_op_gate_oracle_pin', 'device_op_gate_shuffle_pin',
                   'device_op_gate_only_base_pin', 'device_op_gate_only_pin',
@@ -63,12 +64,13 @@ GATE_MODELS_PIN = ('device_op_cascade_pin', 'device_op_gate_pin',
 GATE_MODELS_PIN += VERSIONED_JOINT_GATE_MODELS_PIN
 ALL_GATE_MODELS_PIN = GATE_MODELS_PIN + ALL_STAGED_GATE_MODELS_PIN
 RESUMABLE_GATE_MODELS_PIN = ALL_STAGED_GATE_MODELS_PIN + VERSIONED_JOINT_GATE_MODELS_PIN + ('device_op_cascade_pin',)
-RESUMABLE_MODELS_PIN = RESUMABLE_GATE_MODELS_PIN + WIDTH_MODELS_PIN + LASD_MOE_MODELS_PIN
+RESUMABLE_MODELS_PIN = (RESUMABLE_GATE_MODELS_PIN + WIDTH_MODELS_PIN + LASD_MOE_MODELS_PIN
+                        + tuple(ACCFORMER_LASD_PIN))
 RECOVERABLE_STAGES_PIN = frozenset(RESUMABLE_MODELS_PIN + (WIDTH_PREDICTOR_PIN,
     'device_op_predictor_pin', 'design_op_oracle_pin', 'device_op_distill_encoder_pin',
     'device_op_distill_readout_pin', 'device_op_supervised_readout_pin') + tuple(LASD_OP_PREDICTOR_NAMES_PIN.values()))
 MODEL_NAMES_PIN += ALL_GATE_MODELS_PIN + WIDTH_MODELS_PIN + LASD_MOE_MODELS_PIN
-MODEL_NAMES_PIN += tuple(MULTI_NORM_BASELINES_PIN)
+MODEL_NAMES_PIN += tuple(MULTI_NORM_BASELINES_PIN) + tuple(ACCFORMER_LASD_PIN)
 CASCADE_MODELS_PIN = frozenset({'predicted_op_pin', 'student_predicted_op_pin', 'student_predicted_op_distill_pin'})
 REFERENCES_PIN = frozenset({'op_oracle_pin', 'design_op_oracle_pin',
                            'device_op_gate_oracle_pin', 'device_op_gate_only_oracle_pin'})
@@ -162,7 +164,7 @@ def validate_request_pin(config, models, seeds, device, smoke=False, *, gate_con
         config['width_decoder_pin'] = width_settings_pin(config.get('width_decoder_pin'), config['model'])
     if set(selected) & set(LASD_MODELS_PIN) or 'lasd_pin' in config:
         config['lasd_pin'] = lasd_settings_pin(config.get('lasd_pin'))
-    if set(selected) & set(LASD_MOE_MODELS_PIN) or 'lasd_moe_pin' in config:
+    if set(selected).intersection((*LASD_MOE_MODELS_PIN, *ACCFORMER_LASD_PIN)) or 'lasd_moe_pin' in config:
         config['lasd_moe_pin'] = lasd_moe_settings_pin(config.get('lasd_moe_pin'))
     if set(selected) & set(LOW_RANK_MODELS_PIN) or 'low_rank_decoder_pin' in config:
         config['low_rank_decoder_pin'] = low_rank_settings_pin(config.get('low_rank_decoder_pin'))
@@ -308,7 +310,7 @@ def save_checkpoint_pin(directory, model, ctx, mode, seed, dependencies, options
         payload['factory_name'] = 'deepgen_supervised_pin' if mode == 'deepgen_op_pretrained_pin' else mode
     if mode in ALL_GATE_MODELS_PIN:
         payload['input_contract_pin'] = {**gate_contract_pin(mode), **_gate_metadata_pin(model)}
-    if mode in WIDTH_MODELS_PIN or mode in LASD_MOE_MODELS_PIN:
+    if mode in WIDTH_MODELS_PIN or mode in LASD_MOE_MODELS_PIN or mode in ACCFORMER_LASD_PIN:
         payload['input_contract_pin'] = model.architecture_contract
     if hasattr(model, '_op_pretraining_metadata_pin'):
         payload['op_pretraining'] = copy.deepcopy(model._op_pretraining_metadata_pin)
@@ -338,7 +340,15 @@ def load_checkpoint_pin(path, device='cpu'):
     elif value['kind'] == 'deepgen_op_predictor':
         model = OPPredictorPin(build_encoder_pin('deepgen_supervised_pin', cfg, prep), prep, value['support'], encoder_name='deepgen_supervised_pin')
     elif value['kind'] == 'baseline':
-        model = build_model_pin(value['factory_name'], cfg, prep)
+        name = value['factory_name']
+        if name in ACCFORMER_LASD_PIN or value['mode'] in ACCFORMER_LASD_PIN:
+            if name != value['mode'] or value['config']['model'] != cfg:
+                raise ValueError('ACCFormer LASD model identity or model configuration mismatch')
+            model = build_model_pin(name, cfg, prep, lasd_moe_config=value['config']['lasd_moe_pin'])
+            if value.get('input_contract_pin') != model.architecture_contract:
+                raise ValueError('ACCFormer LASD architecture mismatch')
+        else:
+            model = build_model_pin(name, cfg, prep)
     else:
         raise ValueError('Unknown checkpoint kind')
     model.load_state_dict(value['state_dict'], strict=True)
@@ -563,6 +573,8 @@ def run_experiment_pin(data_path, config_path, output, models, seeds, device, *,
                                             if name == WIDTH_PREDICTOR_PIN else model.architecture_contract)
                                     if name in LASD_MOE_MODELS_PIN:
                                         identity['lasd_moe_architecture'] = model.architecture_contract
+                                    if name in ACCFORMER_LASD_PIN:
+                                        identity['accformer_lasd_pin'] = model.architecture_contract
                                     if name in FUSION_STAGED_GATE_MODELS_PIN:
                                         identity['attention_scope'] = staged_gate_spec_pin(name)['attention_scope']
                                     if name in VERSIONED_GATE_MODELS_PIN:
@@ -1077,7 +1089,8 @@ def run_experiment_pin(data_path, config_path, output, models, seeds, device, *,
                                 model.encoder = copy.deepcopy(op_model.encoder)
                                 del op_model
                             else:
-                                model = build_model_pin(mode, cfg['model'], ctx.prep).to(device)
+                                model = build_model_pin(mode, cfg['model'], ctx.prep,
+                                                        lasd_moe_config=cfg.get('lasd_moe_pin')).to(device)
                             model, dep = stage(model, mode, 'readout', cfg)
                             deps.append(dep)
                         if mode != 'xgboost_pin':
@@ -1088,11 +1101,15 @@ def run_experiment_pin(data_path, config_path, output, models, seeds, device, *,
                                 report = evaluate_joint_pin(ctx, model, evaluation_split, options,
                                     measured_op=mode in REFERENCES_PIN, destination=directory)
                                 report.update(granularity='pin', model=mode, seed=seed)
+                                if mode in ACCFORMER_LASD_PIN:
+                                    report['accformer_lasd_pin'] = model.architecture_contract
                                 atomic_json(directory / f'{evaluation_split}_pin.json', report)
                             else:
                                 prepare_model_pin(model, ctx, options, splits=('test',))
                                 report = engine.evaluate_model(ctx, model, 'test', options, measured_op=mode in REFERENCES_PIN)
                                 report.update(circuit=circuit, granularity='pin')
+                                if mode in ACCFORMER_LASD_PIN:
+                                    report['accformer_lasd_pin'] = model.architecture_contract
                                 if mode in LASD_MOE_MODELS_PIN:
                                     from final_exam.lasd_moe_diagnostics_pin import export_lasd_moe_diagnostics_pin
                                     report['lasd_moe_pin'] = model.architecture_contract

@@ -9,6 +9,7 @@ import sys
 import pytest
 
 from final_exam import run_pin
+from final_exam.accformer_lasd_registry_pin import ACCFORMER_LASD_PIN
 from final_exam.multi_circuit import launch_pin
 from final_exam.multi_circuit.config_pin import (
     BASELINES_PIN, OP_MODELS_PIN, allowed_grid_pin, expand_staged_grid_pin,
@@ -96,7 +97,7 @@ def test_original_registry_order_and_default_model_list_remain_unchanged():
     old = (ORIGINAL_BASELINES + ('predicted_op_pin', 'student_predicted_op_pin',
         'student_predicted_op_distill_pin', 'op_oracle_pin', 'design_op_oracle_pin')
         + run_pin.ALL_GATE_MODELS_PIN + run_pin.WIDTH_MODELS_PIN + run_pin.LASD_MOE_MODELS_PIN)
-    variants = tuple(pair[0] for pair in PAIRS)
+    variants = tuple(pair[0] for pair in PAIRS) + tuple(ACCFORMER_LASD_PIN)
     assert tuple(name for name in run_pin.MODEL_NAMES_PIN if name not in variants) == old
     assert run_pin.MODEL_NAMES_PIN[:8] == ORIGINAL_BASELINES
     assert tuple(name for name in BASELINES_PIN if name not in variants) == ORIGINAL_BASELINES
