@@ -1,5 +1,7 @@
 # 多电路联合训练（端口级）
 
+**[LASD v15](../docs/lasd_v15_pin.md)** 沿用 v10 的 OP 预测器和打分器。下游 Decoder 只接收逐头加权和，反向通过直通估计把梯度传给最后一层 PE。
+
 **[LASD v14a 与 v14b](../docs/lasd_v14_pin.md)** 在 v10 性能预测阶段加入逐头注意力总变差距离，分别比较相邻 PE 和相隔两层的 PE。OP 预测器沿用 v10。建议用至少 3 个 PE 对比。
 
 **LayerNorm 对照模型**：`multi_accformer_pin` 与 `multi_deepgen_supervised_pin` 分别基于
@@ -123,7 +125,7 @@ login04 默认 `/share/software/anaconda3`，环境默认 `newbase`。账户、�
 }
 ```
 
-每个阶段内按笛卡尔积展开。含 OP 预测器的模型可额外设置 `op_grid`，其中使用 `op_predictor.model.*` / `op_predictor.training.*`，v10/v11/v_13/v14a/v14b 还支持 `op_predictor.lasd.*`。先用 OP 验证损失选定 OP，再执行 `grid` 中的下游搜索；两阶段不做笛卡尔积。旧式 `grid` 中的 OP 字段在新建 campaign 时自动分离，已有 campaign 保持其保存的计划。拒绝未知字段、重复候选和未生效字段，例如 MLP 的 heads、ACCFormer 的 decoder_ffn_dim。维度不能整除 heads 或 PE 深度超过 encoder 深度的组合记为 skipped。其它架构约束在共享准备任务中检查，失败则模型数组不启动。每模型最大搜索次数由 `max_trials_per_model` 限制。
+每个阶段内按笛卡尔积展开。含 OP 预测器的模型可额外设置 `op_grid`，其中使用 `op_predictor.model.*` / `op_predictor.training.*`，v10/v11/v_13/v14a/v14b/v15 还支持 `op_predictor.lasd.*`。先用 OP 验证损失选定 OP，再执行 `grid` 中的下游搜索；两阶段不做笛卡尔积。旧式 `grid` 中的 OP 字段在新建 campaign 时自动分离，已有 campaign 保持其保存的计划。拒绝未知字段、重复候选和未生效字段，例如 MLP 的 heads、ACCFormer 的 decoder_ffn_dim。维度不能整除 heads 或 PE 深度超过 encoder 深度的组合记为 skipped。其它架构约束在共享准备任务中检查，失败则模型数组不启动。每模型最大搜索次数由 `max_trials_per_model` 限制。
 
 MLP 网格默认搜索 `ffn_dim` 和学习率；XGBoost 默认搜索 eta 和 max_depth；其余 baseline 默认搜索 dim 和学习率。它们保留各自原生 readout，没有统一替换成同一个 decoder。
 

@@ -1,5 +1,7 @@
 # final_exam 端口级第一阶段
 
+**[LASD v15](docs/lasd_v15_pin.md)** 沿用 v10 的 OP 预测器和打分器。下游 Decoder 只接收逐头加权和，反向通过直通估计把梯度传给最后一层 PE。
+
 **[LASD v14a 与 v14b](docs/lasd_v14_pin.md)** 在 v10 性能预测阶段加入逐头注意力总变差距离，分别比较相邻 PE 和相隔两层的 PE。OP 预测器沿用 v10。建议用至少 3 个 PE 对比。
 
 **LASD v10/v11**：分别在 v7/v9 性能模型前使用同版本的 LASD OP 预测器，OP 预训练后冻结；多电路支持先按 OP 验证损失搜索，再固定 OP 搜索下游性能参数。[模型、独立配置与两轮搜索说明](GRAPH_V10_V11_OP_LASD_pin.md)

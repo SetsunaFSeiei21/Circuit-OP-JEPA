@@ -24,6 +24,7 @@ GRAPH_LAYER_POWER_HC_MODEL_PIN = 'lasd_graph_layer_headwise_detach_pin_v8'
 GRAPH_LAYER_POWER_HC_NORM_MODEL_PIN = 'lasd_graph_layer_headwise_detach_pin_v9'
 # Complete the multi-order HC x post-sum-LayerNorm ablation without HC.
 GRAPH_LAYER_POWER_NORM_MODEL_PIN = 'lasd_graph_layer_headwise_detach_pin_v_12'
+GRAPH_LAYER_STE_MODEL_PIN = 'lasd_graph_layer_headwise_detach_pin_v15'
 # The lag is part of the model identity, independent of the matrix-power order K.
 ATTENTION_TV_LAGS_PIN = {
     'lasd_graph_layer_headwise_detach_pin_v14a': 1,
@@ -34,6 +35,7 @@ LASD_OP_VARIANTS_PIN = {
     'lasd_graph_layer_headwise_detach_pin_v11': ('lasd_graph_layer_headwise_detach_pin_v9', 'op_device_lasd_v9'),
     'lasd_graph_layer_headwise_detach_pin_v_13': (GRAPH_LAYER_POWER_NORM_MODEL_PIN, 'op_device_lasd_v_12'),
     **{name: (GRAPH_LAYER_POWER_MODEL_PIN, 'op_device_lasd_v7') for name in ATTENTION_TV_LAGS_PIN},
+    GRAPH_LAYER_STE_MODEL_PIN: (GRAPH_LAYER_POWER_MODEL_PIN, 'op_device_lasd_v7'),
 }
 LASD_OP_PREDICTOR_NAMES_PIN = {
     'op_device_lasd_v7': 'device_op_lasd_v7_predictor_pin',
@@ -111,6 +113,12 @@ def lasd_moe_spec_pin(mode, value, model_config):
                 input_dim=spec['base_layers'] * spec['heads'], detach=True,
                 projection='linear_no_bias_added_once_to_order_sum_before_graph_encoder'))
             spec['graph_layer_context']['input'] = 'multi_order_scores_plus_attention_tv'
+        if mode == GRAPH_LAYER_STE_MODEL_PIN:
+            # Retain v10's direct gradient into the last PE, without adding its
+            # value to the weighted memory delivered to the metric decoder.
+            spec.update(version=15, residual_connection='none', residual_position='none',
+                        final_pe_residual_detach=None, decoder_merge_inputs=['score_weighted_fusion'],
+                        last_pe_gradient='straight_through_identity')
         return spec
     options = lasd_moe_settings_pin(value)
     layers, heads = model_config['cross_layers'], model_config['heads']

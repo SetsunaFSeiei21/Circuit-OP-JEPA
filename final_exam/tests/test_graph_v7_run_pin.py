@@ -8,13 +8,15 @@ import torch
 
 from device_jepa.training import state_digest
 from experiments.op_transfer import engine
-from final_exam.lasd_moe_registry_pin import ATTENTION_TV_LAGS_PIN, GRAPH_LAYER_POWER_MODELS_PIN
+from final_exam.lasd_moe_registry_pin import (
+    ATTENTION_TV_LAGS_PIN, GRAPH_LAYER_POWER_MODELS_PIN, GRAPH_LAYER_STE_MODEL_PIN,
+)
 from final_exam.run_pin import MODEL_NAMES_PIN, load_checkpoint_pin
 from final_exam.tests.test_summary_pin import workbook, text_values
 from final_exam.tests.test_width_decoder_run_pin import setup
 
 
-@pytest.mark.parametrize('mode', [*GRAPH_LAYER_POWER_MODELS_PIN, *ATTENTION_TV_LAGS_PIN])
+@pytest.mark.parametrize('mode', [*GRAPH_LAYER_POWER_MODELS_PIN, *ATTENTION_TV_LAGS_PIN, GRAPH_LAYER_STE_MODEL_PIN])
 def test_train_replay_all_order_diagnostics_excel_and_completed_resume(setup, mode):
     root, cfg, _, config, run = setup
     if mode in ATTENTION_TV_LAGS_PIN:
@@ -86,7 +88,7 @@ def test_train_replay_all_order_diagnostics_excel_and_completed_resume(setup, mo
     assert state_digest(restored) == state_digest(model)
 
 
-@pytest.mark.parametrize('mode', GRAPH_LAYER_POWER_MODELS_PIN)
+@pytest.mark.parametrize('mode', [*GRAPH_LAYER_POWER_MODELS_PIN, GRAPH_LAYER_STE_MODEL_PIN])
 def test_interrupted_readout_restores_optimizer_rng_and_order_projections(setup, mode):
     root, cfg, _, config, run = setup
     cfg['lasd_moe_pin'] = dict(aggregation_distance=2, hidden_dim=12,

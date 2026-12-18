@@ -10,8 +10,8 @@ from final_exam.run_pin import (
     CASCADE_MODELS_PIN, ALL_GATE_MODELS_PIN, WIDTH_MODELS_PIN,
 )
 from final_exam.lasd_moe_registry_pin import (
-    ATTENTION_TV_LAGS_PIN, GRAPH_LAYER_POWER_MODELS_PIN, LASD_MOE_MODELS_PIN, LASD_OP_VARIANTS_PIN,
-    lasd_moe_settings_pin,
+    ATTENTION_TV_LAGS_PIN, GRAPH_LAYER_POWER_MODELS_PIN, GRAPH_LAYER_STE_MODEL_PIN,
+    LASD_MOE_MODELS_PIN, LASD_OP_VARIANTS_PIN, lasd_moe_settings_pin,
 )
 
 BASELINES_PIN = BASELINE_MODELS_PIN
@@ -289,7 +289,7 @@ def init_model_pin(model, config_dir):
     if path.exists() or gridpath.exists():
         raise ValueError('Refusing to overwrite existing model/search configuration')
     atomic_pin(path, cfg)
-    if model in ATTENTION_TV_LAGS_PIN:
+    if model in ATTENTION_TV_LAGS_PIN or model == GRAPH_LAYER_STE_MODEL_PIN:
         space = {'op_grid': {'op_predictor.training.lr': [0.0001, 0.0003],
                              'op_predictor.lasd.aggregation_distance': [1, 2]},
                  'grid': {'model.dim': [64, 128], 'lasd_moe_pin.aggregation_distance': [1, 2, 3]}}

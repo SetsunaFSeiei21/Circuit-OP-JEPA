@@ -1,5 +1,7 @@
 # 端口级单电路实验
 
+**[LASD v15](../docs/lasd_v15_pin.md)** 沿用 v10 的 OP 预测器和打分器。下游 Decoder 只接收逐头加权和，反向通过直通估计把梯度传给最后一层 PE。
+
 **[LASD v14a 与 v14b](../docs/lasd_v14_pin.md)** 在 v10 性能预测阶段加入逐头注意力总变差距离，分别比较相邻 PE 和相隔两层的 PE。OP 预测器沿用 v10。建议用至少 3 个 PE 对比。
 
 **LASD v_12 / v_13**：v_12 为 v7 加融合后 LayerNorm，配普通冻结 OP 预测器；v_13 在 OP 与下游两侧使用该无 HC 结构。模型名保留版本号前的下划线：`lasd_graph_layer_headwise_detach_pin_v_12`、`lasd_graph_layer_headwise_detach_pin_v_13`。

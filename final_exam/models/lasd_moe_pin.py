@@ -13,6 +13,7 @@ Graph v9 adds v6's post-sum LayerNorm to v8 before the metric decoder.
 Graph v_12 adds that LayerNorm to v7 without HC. v_13 also uses this no-HC
 LASD/LayerNorm readout in the pretrained, frozen device OP predictor.
 v14a/b add lag-1/2 distribution distances to the v10 performance router.
+v15 keeps v10's last-PE gradient path but sends only the weighted sum forward.
 """
 from collections import deque
 from copy import deepcopy
@@ -255,6 +256,11 @@ class LASDMoEModelPin(DeviceOPGateModelPin):
         fused, weights = _fuse_pe_memories_pin(fusion_inputs, logits, padding)
         if self.lasd_moe_spec.get('residual_connection') == 'last_pe_memory_add':
             fused = memories[-1] + fused
+        elif self.lasd_moe_spec.get('last_pe_gradient') == 'straight_through_identity':
+            # Subtract first so the correction is exactly zero in the forward
+            # pass. Keep fused live for the router and the last PE live for STE.
+            last = memories[-1]
+            fused = fused + (last - last.detach())
         if self.decoder_input_norm is not None:
             # Affine LayerNorm bias may become nonzero during training.
             fused = self.decoder_input_norm(fused).masked_fill(padding.unsqueeze(-1), 0.)

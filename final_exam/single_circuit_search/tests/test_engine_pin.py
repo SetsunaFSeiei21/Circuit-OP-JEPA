@@ -43,6 +43,7 @@ def single(tmp_path):
     'mlp_pin', 'xgboost_pin', 'gat_pin', 'deepgen_supervised_pin', 'deepgen_op_pretrained_pin',
     'gtn_pin', 'zerosim_supervised_pin', 'accformer_pin', 'device_op_cascade_pin',
     'lasd_graph_layer_headwise_detach_pin_v10', 'lasd_graph_layer_headwise_detach_pin_v11',
+    'lasd_graph_layer_headwise_detach_pin_v15',
 ])
 def test_single_search_replay_test_isolation_and_explicit_identity(single, name):
     data, cfg, _, _, root, run = single

@@ -177,6 +177,8 @@ def test_model_gradients_replay_no_measured_op_and_one_final_decoder(inputs, mod
     assert torch.count_nonzero(diag['layer_weights'][~diag['valid']]) == 0
     output.square().sum().backward()
     contract = model.architecture_contract
+    live_last = (contract.get('residual_connection') == 'last_pe_memory_add'
+                 or contract.get('last_pe_gradient') == 'straight_through_identity')
     if contract['score_detach']:
         assert diag['score_features'].grad is None
     else:
@@ -187,7 +189,7 @@ def test_model_gradients_replay_no_measured_op_and_one_final_decoder(inputs, mod
                 assert memory.grad is None
             else:
                 assert memory.grad.abs().sum() > 0
-    elif contract['hidden_state_detach'] and contract.get('residual_connection') == 'last_pe_memory_add':
+    elif contract['hidden_state_detach'] and live_last:
         assert all(memory.grad is None for memory in retained_memories[:-1])
         assert retained_memories[-1].grad.abs().sum() > 0
     elif contract['hidden_state_detach']:
@@ -205,7 +207,7 @@ def test_model_gradients_replay_no_measured_op_and_one_final_decoder(inputs, mod
     for block in list(model.encoder.structure_encoder.blocks) + list(model.encoder.fusion_blocks):
         if (contract['hidden_state_detach'] and contract['score_detach']
                 and 'fusion_memory_detach' not in contract
-                and contract.get('residual_connection') == 'none'):
+                and not live_last):
             assert block.self_attn.in_proj_weight.grad is None
         else:
             assert block.self_attn.in_proj_weight.grad.abs().sum() > 0
