@@ -26,7 +26,8 @@ def source_identity(directory):
     if not database.is_file():
         raise ValueError(f'Missing source database: {database}')
     with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True)) as db:
-        db.enable_load_extension(False)
+        if hasattr(db, 'enable_load_extension'):
+            db.enable_load_extension(False)
         db.execute('PRAGMA query_only = ON')
         db.execute('PRAGMA trusted_schema = OFF')
         for name in ('dataset_schema', 'samples'):

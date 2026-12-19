@@ -30,12 +30,13 @@ class SharedJsonArtifactsTests(unittest.TestCase):
             self.assertTrue(maybe_write_shared_json_pin(a, self.value))
             # Different dictionary insertion order is semantically equivalent.
             self.assertTrue(maybe_write_shared_json_pin(b, dict(reversed(list(self.value.items())))))
-        self.assertEqual(json.loads(a.read_text()), self.value)
-        self.assertEqual(json.loads(b.read_text()), self.value)
+        self.assertEqual(json.loads(a.read_text(encoding='utf-8')), self.value)
+        self.assertEqual(json.loads(b.read_text(encoding='utf-8')), self.value)
         self.assertTrue(os.path.samefile(a, b))
         self.assertFalse(a.is_symlink())
         self.assertEqual(len(list(self.pool.glob('*.json'))), 1)
-        self.assertEqual(a.stat().st_mode & 0o222, 0)
+        if os.name != 'nt':
+            self.assertEqual(a.stat().st_mode & 0o222, 0)
         self.assertFalse(list(self.root.rglob('*.tmp')))
 
     def test_changed_target_replaces_inode_without_mutating_existing_links(self):
@@ -45,8 +46,8 @@ class SharedJsonArtifactsTests(unittest.TestCase):
             maybe_write_shared_json_pin(a, self.value)
             maybe_write_shared_json_pin(b, self.value)
             maybe_write_shared_json_pin(a, changed)
-        self.assertEqual(json.loads(a.read_text()), changed)
-        self.assertEqual(json.loads(b.read_text()), self.value)
+        self.assertEqual(json.loads(a.read_text(encoding='utf-8')), changed)
+        self.assertEqual(json.loads(b.read_text(encoding='utf-8')), self.value)
         self.assertFalse(os.path.samefile(a, b))
 
     def test_context_opt_in_names_nested_and_reset(self):
@@ -69,12 +70,12 @@ class SharedJsonArtifactsTests(unittest.TestCase):
             report = a.with_name('test_pin.json')
             atomic_json(report, self.value)
         self.assertTrue(os.path.samefile(a, b))
-        self.assertEqual(json.loads(report.read_text()), self.value)
-        self.assertIn('\n  ', report.read_text())  # Existing pretty-JSON format.
+        self.assertEqual(json.loads(report.read_text(encoding='utf-8')), self.value)
+        self.assertIn('\n  ', report.read_text(encoding='utf-8'))  # Existing pretty-JSON format.
         single = self.output('single')
         atomic_json(single, self.value)
         self.assertFalse(os.path.samefile(single, a))
-        self.assertIn('\n  ', single.read_text())
+        self.assertIn('\n  ', single.read_text(encoding='utf-8'))
 
     def test_failed_serialization_keeps_previous_artifact(self):
         target = self.output('a')
@@ -110,8 +111,19 @@ class SharedJsonArtifactsTests(unittest.TestCase):
             with self.assertWarnsRegex(RuntimeWarning, 'additional disk space'):
                 maybe_write_shared_json_pin(target, self.value)
         blob = next(self.pool.glob('*.json'))
-        self.assertEqual(json.loads(target.read_text()), self.value)
+        self.assertEqual(json.loads(target.read_text(encoding='utf-8')), self.value)
         self.assertFalse(os.path.samefile(blob, target))
+        self.assertFalse(list(self.root.rglob('*.tmp')))
+
+    def test_windows_volume_without_hardlinks_publishes_plain_json(self):
+        error = OSError(errno.EINVAL, 'volume has no hard link support')
+        error.winerror = 50
+        target = self.output('复制')
+        with shared_json_artifacts_pin(self.pool), patch('os.link', side_effect=error):
+            with self.assertWarnsRegex(RuntimeWarning, 'additional disk space'):
+                maybe_write_shared_json_pin(target, self.value)
+        self.assertEqual(json.loads(target.read_text(encoding='utf-8')), self.value)
+        self.assertFalse(list(self.pool.iterdir()))
         self.assertFalse(list(self.root.rglob('*.tmp')))
 
     def test_corrupted_shared_blob_is_rejected(self):
@@ -138,7 +150,7 @@ class SharedJsonArtifactsTests(unittest.TestCase):
         # These are hardlinks: moving a campaign or deleting a cache entry must
         # never leave a dangling data reference in an existing trial.
         next(self.pool.glob('*.json')).unlink()
-        self.assertEqual(json.loads(paths[0].read_text()), self.value)
+        self.assertEqual(json.loads(paths[0].read_text(encoding='utf-8')), self.value)
         self.assertFalse(list(self.root.rglob('*.tmp')))
 
 

@@ -23,6 +23,9 @@ from final_exam.multi_circuit.config_pin import (
     atomic_pin, digest_pin, expand_staged_grid_pin, init_model_pin, model_config_pin, read_pin,
 )
 from final_exam.multi_circuit.launch_pin import snapshot_pin
+from final_exam.common.local_pin import (
+    add_scheduler_options_pin, apply_sampling_pin, output_path_pin, parse_launch_pin, run_local_worker_pin, link_or_copy_pin,
+)
 from final_exam.common.resume_campaign_pin import array_spec_pin, select_indices_pin
 
 FORMAT = 'single_circuit_search_pin_v1'
@@ -33,7 +36,7 @@ DEFAULT_MODELS = ['mlp_pin', 'xgboost_pin', 'gat_pin', 'deepgen_supervised_pin',
 
 
 def build_plan_pin(models, circuits, config_dir, protocol_path, seeds=None,
-                   search_seed=None, smoke=False, fixed=False):
+                   search_seed=None, smoke=False, fixed=False, *, samples=None, sampling_seed=None):
     if (not circuits or len(set(circuits)) != len(circuits) or
             any(not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', c) for c in circuits)):
         raise ValueError('Select distinct nonempty circuit directory names')
@@ -56,9 +59,7 @@ def build_plan_pin(models, circuits, config_dir, protocol_path, seeds=None,
     limit = protocol['max_trials_per_model']
     if type(limit) is not int or limit < 1:
         raise ValueError('max_trials_per_model must be positive')
-    if smoke:
-        count = protocol['dataset'].get('max_samples_per_circuit')
-        protocol['dataset']['max_samples_per_circuit'] = min(count, 100) if type(count) is int else 100
+    apply_sampling_pin(protocol['dataset'], samples, sampling_seed, smoke)
     plans = {}
     for circuit in circuits:
         individual = copy.deepcopy(protocol)
@@ -108,23 +109,23 @@ def submit_pin(campaign, record, local, dry_run, max_concurrent, resources, indi
     indices = select_indices_pin(indices, len(record['circuits']))
     array_spec = array_spec_pin(indices, len(record['circuits']), max_concurrent)
     source = campaign / 'source_pin'
-    runner = ['bash', str(source / 'final_exam/single_circuit_search/run_single_pin.sh'),
-              str(source), record['conda_home'], record['conda_env'], record['code_commit'],
-              '--campaign', str(campaign), '--mode', record['mode']]
     if local:
         if dry_run:
             print('LOCAL: each circuit prepares data, searches all models, trains formal seeds and reports')
             return
         failures = []
-        env = {**os.environ, 'JEPA_PYTHON': sys.executable}
         for index in indices:
             circuit = record['circuits'][index]
-            result = subprocess.run(runner + ['--index', str(index)], env=env)
+            result = run_local_worker_pin(source, record, 'final_exam.single_circuit_search.worker_pin',
+                                          '--campaign', campaign, '--mode', record['mode'], '--index', index)
             if result.returncode:
                 failures.append(circuit)
         if failures:
             raise RuntimeError(f'Circuit tasks failed: {failures}; resume the saved campaign')
         return
+    runner = [str(source / 'final_exam/single_circuit_search/run_single_pin.sh'),
+              str(source), record['conda_home'], record['conda_env'], record['code_commit'],
+              '--campaign', str(campaign), '--mode', record['mode']]
     hpc = Path(record['hpc_dir'])
     command = ['sbatch', '--parsable', '--job-name=single-search-pin', f'--chdir={source}',
         f'--output={hpc}/%A_%a_circuit_pin.out', f'--error={hpc}/%A_%a_circuit_pin.err',
@@ -136,7 +137,7 @@ def submit_pin(campaign, record, local, dry_run, max_concurrent, resources, indi
     for key in ('account', 'partition'):
         if resources[key]:
             command.append(f'--{key}={resources[key]}')
-    command += runner[1:]
+    command += runner
     print(shlex.join(command), flush=True)
     if dry_run:
         return
@@ -154,33 +155,29 @@ def submit_pin(campaign, record, local, dry_run, max_concurrent, resources, indi
     atomic_pin(hpc / f'submission_{time.time_ns()}_pin.json', submission)
 
 
-def main(argv=None):
+def main(argv=None, *, local_defaults=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--circuits', nargs='+', default=DEFAULT_CIRCUITS)
     parser.add_argument('--models', nargs='+', default=DEFAULT_MODELS)
     parser.add_argument('--seeds', nargs='+', type=int)
     parser.add_argument('--search-seed', type=int)
     parser.add_argument('--config-dir', type=Path, default=TASK_ROOT / 'configs_pin')
-    parser.add_argument('--protocol', type=Path, default=TASK_ROOT / 'configs_pin/protocol_pin.json')
+    parser.add_argument('--protocol', type=Path)
     parser.add_argument('--raw-root', type=Path, default=ROOT / 'runs/raw/full_data')
     parser.add_argument('--canonical-data', type=Path, help='Optional canonical input for exactly one circuit')
     parser.add_argument('--campaign', type=Path, help='Resume an immutable parent campaign')
     parser.add_argument('--mode', choices=['all', 'search', 'train'], default='all')
     parser.add_argument('--fixed-config', action='store_true')
     parser.add_argument('--init-model')
-    parser.add_argument('--max-concurrent', type=int, default=2, help='Concurrent circuit jobs')
-    parser.add_argument('--device', default='cuda')
+    parser.add_argument('--device', default='cuda', help='auto, cuda, cuda:N or cpu')
     parser.add_argument('--smoke', action='store_true')
     parser.add_argument('--storage-mode', choices=['lean', 'full'], default='lean')
     parser.add_argument('--data-cache-dir', type=Path, default=TASK_ROOT / 'cache_pin/data')
     parser.add_argument('--dry-run', action='store_true')
-    parser.add_argument('--local', action='store_true')
-    parser.add_argument('--account', default=os.environ.get('SLURM_ACCOUNT', 'b_phzhwu'))
-    parser.add_argument('--partition', default=os.environ.get('SLURM_PARTITION', 'ex01A800'))
-    parser.add_argument('--cpus', type=int, default=8)
-    parser.add_argument('--mem', default=os.environ.get('SLURM_MEM', '80G'))
-    parser.add_argument('--time', default=os.environ.get('SLURM_TIME', '10-00:00:00'))
-    args = parser.parse_args(argv)
+    add_scheduler_options_pin(parser, local_defaults)
+    args = parse_launch_pin(parser, argv, local_defaults)
+    if args.protocol is None:
+        args.protocol = args.config_dir / 'protocol_pin.json'
     if args.init_model:
         print(*init_model_pin(args.init_model, args.config_dir), sep='\n')
         return
@@ -189,28 +186,33 @@ def main(argv=None):
     if args.fixed_config and args.mode != 'train':
         raise ValueError('--fixed-config requires --mode train')
     if args.campaign:
-        campaign = args.campaign.resolve()
+        campaign = output_path_pin(args.campaign)
         record = verify_campaign_pin(campaign)
         plans = read_pin(campaign / 'plan_pin.json')
-        print('Resuming saved circuits/models/seeds/configs/source; current script edits do not alter this campaign.')
+        if args.local and record.get('fixed_config'):
+            if args.mode == 'search':
+                parser.error('This fixed configuration has no grid to search.')
+            args.mode = 'train'
+        print('Resuming the original experiment with saved data, models, seeds and source.')
     else:
         protocol, plans = build_plan_pin(args.models, args.circuits, args.config_dir, args.protocol,
-                                        args.seeds, args.search_seed, args.smoke, args.fixed_config)
+                                        args.seeds, args.search_seed, args.smoke, args.fixed_config,
+                                        samples=args.samples, sampling_seed=args.sampling_seed)
         if args.canonical_data and len(args.circuits) != 1:
             raise ValueError('--canonical-data requires exactly one circuit')
         tag = time.strftime('single_search_%Y%m%dT%H%M%SZ_', time.gmtime()) + uuid.uuid4().hex[:10] + '_pin'
-        campaign = (TASK_ROOT / 'results_pin' / tag).resolve()
+        campaign = output_path_pin(TASK_ROOT / 'results_pin' / tag)
         record = dict(format=FORMAT, circuits=list(args.circuits), models=list(args.models),
             protocol=protocol, mode=args.mode, smoke=args.smoke, fixed_config=args.fixed_config,
             device=args.device, raw_root=str(args.raw_root.resolve()),
             canonical_data=str(args.canonical_data.resolve()) if args.canonical_data else None,
-            log_dir=str((TASK_ROOT / 'logs_pin' / tag).resolve()),
-            hpc_dir=str((TASK_ROOT / 'hpc_logs_pin' / tag).resolve()),
+            log_dir=str(output_path_pin(TASK_ROOT / 'logs_pin' / tag)),
+            hpc_dir=str(output_path_pin(TASK_ROOT / 'hpc_logs_pin' / tag)),
             conda_home=os.environ.get('JEPA_CONDA_HOME', '/share/software/anaconda3'),
             conda_env=os.environ.get('JEPA_CONDA_ENV', 'newbase'), code_commit='DRY_RUN',
             children={c: f'circuits_pin/{c}' for c in args.circuits},
             storage=dict(version=1, mode=args.storage_mode,
-                data_cache_root=str(args.data_cache_dir.resolve()),
+                data_cache_root=str(output_path_pin(args.data_cache_dir)),
                 search_checkpoints='best' if args.storage_mode == 'lean' else 'all',
                 formal_checkpoints='all_final', incomplete_checkpoints='epoch_resume'))
         if not args.dry_run:
@@ -233,7 +235,7 @@ def main(argv=None):
                 child = campaign / record['children'][circuit]
                 child.mkdir(parents=True)
                 # Immutable source bytes are shared; each child keeps the existing replay layout.
-                shutil.copytree(campaign / 'source_pin', child / 'source_pin', copy_function=os.link)
+                shutil.copytree(campaign / 'source_pin', child / 'source_pin', copy_function=link_or_copy_pin)
                 individual = copy.deepcopy(protocol)
                 individual['dataset']['train_circuits'] = [circuit]
                 child_record = {key: copy.deepcopy(record[key]) for key in (
@@ -253,16 +255,21 @@ def main(argv=None):
     counts = {c: {m: dict(downstream=len(p['trials']), op=len(p.get('op_search', {}).get('trials', [])))
                      for m, p in plan.items()} for c, plan in plans.items()}
     print(json.dumps(dict(campaign=str(campaign), circuits=record['circuits'], models=record['models'],
+        max_samples_per_circuit=record['protocol']['dataset'].get('max_samples_per_circuit'),
+        sampling_seed=record['protocol']['dataset'].get('sampling_seed', 17), device=record['device'],
         grid_trials=counts, search_seed=record['protocol']['search_seed'],
         formal_seeds=record['protocol']['seeds'],
         total_search_runs=sum(v['downstream'] + v['op'] for c in counts.values() for v in c.values())
                           if args.mode != 'train' else 0,
         total_formal_runs=len(record['circuits']) * len(record['models']) * len(record['protocol']['seeds'])
                           if args.mode != 'search' else 0,
-        slurm_tasks=len(record['circuits']), max_concurrent_circuits=args.max_concurrent,
-        execution='one circuit per job; models/trials/seeds sequential', smoke=record['smoke']), indent=2), flush=True)
+        slurm_tasks=0 if args.local else len(record['circuits']), max_concurrent_circuits=args.max_concurrent,
+        execution='local sequential' if args.local else 'one circuit per job; models/trials/seeds sequential', smoke=record['smoke']), indent=2), flush=True)
     if not args.dry_run:
-        Path(record['hpc_dir']).mkdir(parents=True, exist_ok=True)
+        if args.local:
+            print(f'Campaign directory: {campaign}', flush=True)
+        else:
+            Path(record['hpc_dir']).mkdir(parents=True, exist_ok=True)
         Path(record['log_dir']).mkdir(parents=True, exist_ok=True)
     # Execution phase/resources may change on resume; stored experiment identity never does.
     execution = {**record, 'mode': args.mode}

@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
-import fcntl
 import json
 import math
 import os
 from pathlib import Path
 import tempfile
+
+from final_exam.common.file_lock_pin import exclusive_lock_pin
 
 
 FORMAT_PIN = 'single_circuit_search_pin_v1'
@@ -30,12 +31,8 @@ def read_pin(path):
 def report_lock_pin(path):
     """Concurrent circuit completions serialize their short report updates."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open('a') as stream:
-        fcntl.flock(stream, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(stream, fcntl.LOCK_UN)
+    with exclusive_lock_pin(path):
+        yield
 
 
 def child_path_pin(campaign, relative):

@@ -1,7 +1,6 @@
 """One shared cohort, isolated search trials, fresh formal seeds and safe replay."""
 import argparse
 import copy
-import fcntl
 import json
 import math
 import os
@@ -10,6 +9,7 @@ import subprocess
 import sys
 import time
 from contextlib import contextmanager, nullcontext
+from final_exam.common.file_lock_pin import exclusive_lock_pin
 from final_exam.multi_circuit.config_pin import atomic_pin, read_pin, digest_pin, with_selected_op_pin
 
 
@@ -107,10 +107,8 @@ def checkpoint_digest_pin(path):
 def lock_pin(path):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open('a') as stream:
-        try:
-            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+    with exclusive_lock_pin(path, blocking=False) as acquired:
+        if not acquired:
             raise RuntimeError(f'Task is already running: {path}') from None
         yield
 
@@ -305,7 +303,7 @@ def run_task_pin(campaign, model, seed, config, root, split, *,
             status['task_kind'] = 'op_pretraining'
         atomic_pin(status_path, status)
         logs.mkdir(parents=True, exist_ok=True)
-        with (logs/'worker_pin.log').open('w') as log:
+        with (logs/'worker_pin.log').open('w', encoding='utf-8') as log:
             result = subprocess.run([sys.executable, '-u', '-m', 'final_exam.multi_circuit.worker_pin',
                                      'fit', '--task', str(task_path)], stdout=log, stderr=subprocess.STDOUT)
         status['attempts'][-1].update(returncode=result.returncode, ended_unix=time.time())

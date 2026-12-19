@@ -20,8 +20,13 @@ import warnings
 _STORE = ContextVar('multi_circuit_shared_json_store_pin', default=None)
 _NAMES = frozenset({'preprocessing_pin.json', 'manifest_pin.json',
                     'cohort_pin.json', 'pin_schema_pin.json'})
-_COPY_ERRORS = {errno.EXDEV, errno.EPERM, errno.EACCES, errno.EMLINK,
-                errno.ENOTSUP, errno.EOPNOTSUPP}
+_COPY_ERRORS = {getattr(errno, name) for name in
+                ('EXDEV', 'EPERM', 'EACCES', 'EMLINK', 'ENOTSUP', 'EOPNOTSUPP')
+                if hasattr(errno, name)}
+
+
+def _link_unsupported(error):
+    return getattr(error, 'winerror', None) in (1, 17, 50, 1142)
 
 
 @contextmanager
@@ -71,7 +76,7 @@ def _publish_link(blob, path):
         try:
             os.link(blob, temporary)
         except OSError as error:
-            if error.errno not in _COPY_ERRORS:
+            if error.errno not in _COPY_ERRORS and not _link_unsupported(error):
                 raise
             warnings.warn(
                 f'Cannot hardlink shared JSON to {path}; copying this artifact '
@@ -81,7 +86,8 @@ def _publish_link(blob, path):
                 shutil.copyfileobj(source, target, 1024 * 1024)
                 target.flush()
                 os.fsync(target.fileno())
-            os.chmod(temporary, 0o444)
+            if os.name != 'nt':
+                os.chmod(temporary, 0o444)
         os.replace(temporary, path)
         _fsync_directory(path.parent)
     finally:
@@ -122,12 +128,21 @@ def maybe_write_shared_json_pin(path, value):
             os.fsync(stream.fileno())
         key = digest.hexdigest()
         blob = root / (key + '.json')
-        os.chmod(temporary, 0o444)
+        # On Windows the read-only attribute applies to every link, so
+        # setting it would break cleanup and future atomic replacements.
+        if os.name != 'nt':
+            os.chmod(temporary, 0o444)
         try:
             os.link(temporary, blob)
-            _fsync_directory(root)
         except FileExistsError:
             _verify_blob(blob, key, size)
+        except OSError as error:
+            if not _link_unsupported(error):
+                raise
+            # A Windows volume may not support hard links at all.
+            blob = Path(temporary)
+        else:
+            _fsync_directory(root)
         _publish_link(blob, path)
         return True
     finally:

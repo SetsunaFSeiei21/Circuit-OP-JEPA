@@ -17,22 +17,46 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from final_exam.multi_circuit.config_pin import (read_pin, atomic_pin, digest_pin, model_config_pin,
                                                 expand_staged_grid_pin, init_model_pin, MULTI_MODEL_ALIASES_PIN)
+from final_exam.common.local_pin import (
+    add_scheduler_options_pin, apply_sampling_pin, output_path_pin, parse_launch_pin, run_local_worker_pin,
+)
 from final_exam.common.resume_campaign_pin import array_spec_pin, select_indices_pin
 
 
+def _exported_sources_pin(allowed, excluded):
+    # A downloaded source archive has no Git index. Never walk results or raw data.
+    for name in allowed:
+        path = ROOT / name
+        if path.is_file():
+            yield name
+        elif path.is_dir() and not path.is_symlink():
+            for directory, dirs, files in os.walk(path):
+                dirs[:] = [d for d in dirs if d not in excluded and not d.startswith('.')]
+                for filename in files:
+                    item = Path(directory) / filename
+                    if item.suffix in {'.py', '.json', '.toml', '.sh', '.txt'}:
+                        yield item.relative_to(ROOT).as_posix()
+
+
 def snapshot_pin(destination):
-    conflicts = subprocess.run(['git','diff','--name-only','--diff-filter=U'],cwd=ROOT,text=True,capture_output=True,check=True)
-    if conflicts.stdout.strip():
-        raise ValueError('Resolve Git conflicts before snapshotting: '+conflicts.stdout)
-    names = subprocess.run(['git','ls-files','-z','--cached','--others','--exclude-standard'],
-                           cwd=ROOT,capture_output=True,check=True).stdout.decode().split('\0')
     allowed = {'device_jepa','final_exam','experiments','scripts','configs','pyproject.toml','requirements.txt'}
+    excluded = {'results_pin','logs_pin','hpc_logs_pin','cache_pin','__pycache__'}
+    if (ROOT / '.git').exists():
+        conflicts = subprocess.run(['git','diff','--name-only','--diff-filter=U'],cwd=ROOT,text=True,capture_output=True,check=True)
+        if conflicts.stdout.strip():
+            raise ValueError('Resolve Git conflicts before snapshotting: '+conflicts.stdout)
+        names = subprocess.run(['git','ls-files','-z','--cached','--others','--exclude-standard'],
+                               cwd=ROOT,capture_output=True,check=True).stdout.decode().split('\0')
+        commit = subprocess.run(['git','rev-parse','HEAD'],cwd=ROOT,text=True,capture_output=True,check=True).stdout.strip()
+    else:
+        names = _exported_sources_pin(allowed, excluded | {'results', 'logs', 'hpc_logs', 'cache'})
+        commit = 'unavailable'
     files = {}
     for name in sorted(set(names)):
         path = Path(name)
         if not name or path.parts[0] not in allowed or not (ROOT/path).is_file():
             continue
-        if any(p in ('results_pin','logs_pin','hpc_logs_pin','cache_pin','__pycache__') for p in path.parts):
+        if excluded.intersection(path.parts):
             continue
         if (ROOT/path).is_symlink():
             raise ValueError(f'Source snapshots require regular files: {name}')
@@ -42,13 +66,14 @@ def snapshot_pin(destination):
         target = destination/path
         target.parent.mkdir(parents=True,exist_ok=True)
         target.write_bytes(content)
-        target.chmod(0o555 if os.access(ROOT/path,os.X_OK) else 0o444)
+        if os.name != 'nt':
+            target.chmod(0o555 if os.access(ROOT/path,os.X_OK) else 0o444)
         files[name] = hashlib.sha256(content).hexdigest()
-    commit = subprocess.run(['git','rev-parse','HEAD'],cwd=ROOT,text=True,capture_output=True,check=True).stdout.strip()
     return files,commit
 
 
-def build_plan_pin(models, circuits, config_dir, protocol_path, seeds, search_seed, smoke=False, fixed=False):
+def build_plan_pin(models, circuits, config_dir, protocol_path, seeds, search_seed,
+                   smoke=False, fixed=False, *, samples=None, sampling_seed=None):
     protocol = read_pin(protocol_path)
     if len(circuits)<2 or len(set(circuits)) != len(circuits) or any(not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', c) for c in circuits):
         raise ValueError('Select at least two distinct circuit directory names')
@@ -66,9 +91,7 @@ def build_plan_pin(models, circuits, config_dir, protocol_path, seeds, search_se
         raise ValueError('Search seed must differ from fresh formal seeds')
     if protocol['selection'] != 'circuit_macro_val_r2':
         raise ValueError('Selection must be circuit_macro_val_r2')
-    if smoke:
-        count = protocol['dataset'].get('max_samples_per_circuit')
-        protocol['dataset']['max_samples_per_circuit'] = min(count, 100) if type(count) is int else 100
+    apply_sampling_pin(protocol['dataset'], samples, sampling_seed, smoke)
     plan = {}
     for model in models:
         config = model_config_pin(model,config_dir,protocol)
@@ -91,20 +114,22 @@ def submit_pin(campaign, record, mode, local, dry_run, max_concurrent, resources
     submitted = {}
     history = hpc / f'submission_{time.time_ns()}_pin.json'
     def runner(action):
-        return ['bash',str(source/'final_exam/multi_circuit/run_multi_pin.sh'),str(source),
+        return [str(source/'final_exam/multi_circuit/run_multi_pin.sh'),str(source),
             record['conda_home'],record['conda_env'],record['code_commit'],action,'--campaign',str(campaign)]
     if local:
         if dry_run:
             print('LOCAL: prepare; model workers sequentially; summary')
             return
-        env = os.environ.copy()
-        env['JEPA_PYTHON'] = sys.executable
-        subprocess.run(runner('prepare'),check=True,env=env)
-        failures=[]
+        def run_worker(action, *extra, check=False):
+            return run_local_worker_pin(source, record, 'final_exam.multi_circuit.worker_pin',
+                                        action, '--campaign', campaign, *extra, check=check)
+        run_worker('prepare', check=True)
+        failures = []
         for i in indices:
-            result=subprocess.run(runner('model')+['--index',str(i),'--mode',mode],env=env)
-            if result.returncode:failures.append(i)
-        subprocess.run(runner('summary'),check=True,env=env)
+            result = run_worker('model', '--index', i, '--mode', mode)
+            if result.returncode:
+                failures.append(i)
+        run_worker('summary', check=True)
         if failures:raise RuntimeError(f'Model tasks failed: {failures}; see per-task logs')
         return
     def job(label, action, dependency=None, array=False):
@@ -120,8 +145,7 @@ def submit_pin(campaign, record, mode, local, dry_run, max_concurrent, resources
         if array:
             opts.append(f'--array={array_spec}')
             if record['device'].startswith('cuda'):opts.append('--gres=gpu:1')
-        # sbatch expects a script, not "bash" as executable argument.
-        command=opts+runner(action)[1:]
+        command=opts+runner(action)
         if action=='model':command+=['--mode',mode]
         print(shlex.join(command),flush=True)
         if dry_run:return label.upper()+'_JOBID'
@@ -144,7 +168,7 @@ def submit_pin(campaign, record, mode, local, dry_run, max_concurrent, resources
     report=job('summary','summary','afterany:'+model)
 
 
-def main(argv=None):
+def main(argv=None, *, local_defaults=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--circuits',nargs='+',default=['two_stage_folded_opamp','Opamp1'])
     parser.add_argument('--models',nargs='+',type=lambda name: MULTI_MODEL_ALIASES_PIN.get(name, name),
@@ -152,50 +176,53 @@ def main(argv=None):
     parser.add_argument('--seeds',nargs='+',type=int)
     parser.add_argument('--search-seed',type=int)
     parser.add_argument('--config-dir',type=Path,default=ROOT/'final_exam/multi_circuit/configs_pin')
-    parser.add_argument('--protocol',type=Path,default=ROOT/'final_exam/multi_circuit/configs_pin/protocol_pin.json')
+    parser.add_argument('--protocol',type=Path)
     parser.add_argument('--raw-root',type=Path,default=ROOT/'runs/raw/full_data')
     parser.add_argument('--canonical-data',type=Path,help='Optional already imported joint data (tests/offline use)')
     parser.add_argument('--campaign',type=Path,help='Resume an existing immutable campaign')
     parser.add_argument('--mode',choices=['all','search','train'],default='all')
     parser.add_argument('--fixed-config',action='store_true')
     parser.add_argument('--init-model',type=lambda name: MULTI_MODEL_ALIASES_PIN.get(name, name))
-    parser.add_argument('--max-concurrent',type=int,default=2)
-    parser.add_argument('--device',default='cuda')
+    parser.add_argument('--device', default='cuda', help='auto, cuda, cuda:N or cpu')
     parser.add_argument('--smoke',action='store_true')
     parser.add_argument('--storage-mode',choices=['lean','full'],default='lean',
                         help='New campaigns: lean shares compressed data and keeps only the best search checkpoint')
     parser.add_argument('--data-cache-dir',type=Path,
                         help='Shared immutable canonical data cache; default multi_circuit/cache_pin/data')
     parser.add_argument('--dry-run',action='store_true')
-    parser.add_argument('--local',action='store_true')
-    parser.add_argument('--account',default=os.environ.get('SLURM_ACCOUNT','b_phzhwu'))
-    parser.add_argument('--partition',default=os.environ.get('SLURM_PARTITION','ex01A800'))
-    parser.add_argument('--cpus',type=int,default=8)
-    parser.add_argument('--mem',default=os.environ.get('SLURM_MEM','80G'))
-    parser.add_argument('--time',default=os.environ.get('SLURM_TIME','10-00:00:00'))
-    args=parser.parse_args(argv)
+    add_scheduler_options_pin(parser, local_defaults)
+    args = parse_launch_pin(parser, argv, local_defaults)
+    if args.protocol is None:
+        args.protocol = args.config_dir / 'protocol_pin.json'
     if args.init_model:
         print(*init_model_pin(args.init_model,args.config_dir),sep='\n');return
     if args.max_concurrent<1 or args.cpus<1:raise ValueError('Concurrency and CPU count must be positive')
     if args.fixed_config and args.mode!='train':raise ValueError('--fixed-config requires --mode train')
     if args.campaign:
-        campaign=args.campaign.resolve()
+        campaign=output_path_pin(args.campaign)
         record=read_pin(campaign/'campaign_pin.json')
         plan=read_pin(campaign/'plan_pin.json')
-        print('Resuming saved circuits/models/seeds/configs; edits to current bash/configs do not alter this campaign.')
+        if args.local and record.get('fixed_config'):
+            if args.mode == 'search':
+                parser.error('This fixed configuration has no grid to search.')
+            args.mode = 'train'
+        print('Resuming the original experiment with saved data, models, seeds and source.')
     else:
-        protocol,plan=build_plan_pin(args.models,args.circuits,args.config_dir,args.protocol,args.seeds,args.search_seed,args.smoke,args.fixed_config)
+        protocol, plan = build_plan_pin(args.models, args.circuits, args.config_dir, args.protocol,
+                                        args.seeds, args.search_seed, args.smoke, args.fixed_config,
+                                        samples=args.samples, sampling_seed=args.sampling_seed)
         tag=time.strftime('multi_%Y%m%dT%H%M%SZ_',time.gmtime())+str(os.getpid())+'_pin'
-        campaign=ROOT/'final_exam/multi_circuit/results_pin'/tag
+        task = output_path_pin(ROOT / 'final_exam/multi_circuit')
+        campaign = task / 'results_pin' / tag
         record=dict(protocol=protocol,models=args.models,smoke=args.smoke,fixed_config=args.fixed_config,
             device=args.device,raw_root=str(args.raw_root.resolve()),
             canonical_data=str(args.canonical_data.resolve()) if args.canonical_data else None,
-            log_dir=str(ROOT/'final_exam/multi_circuit/logs_pin'/tag),
-            hpc_dir=str(ROOT/'final_exam/multi_circuit/hpc_logs_pin'/tag),
+            log_dir=str(task / 'logs_pin' / tag),
+            hpc_dir=str(task / 'hpc_logs_pin' / tag),
             conda_home=os.environ.get('JEPA_CONDA_HOME','/share/software/anaconda3'),
             conda_env=os.environ.get('JEPA_CONDA_ENV','newbase'),code_commit='DRY_RUN')
         record['storage'] = dict(version=1, mode=args.storage_mode,
-            data_cache_root=str((args.data_cache_dir or ROOT/'final_exam/multi_circuit/cache_pin/data').resolve()),
+            data_cache_root=str(output_path_pin(args.data_cache_dir or task / 'cache_pin/data')),
             search_checkpoints='best' if args.storage_mode == 'lean' else 'all',
             formal_checkpoints='all_final', incomplete_checkpoints='epoch_resume')
         if not args.dry_run:
@@ -212,6 +239,8 @@ def main(argv=None):
     counts={m:len(v['trials']) for m,v in plan.items()}
     op_counts={m:len(v.get('op_search', {}).get('trials', [])) for m,v in plan.items()}
     print(json.dumps(dict(campaign=str(campaign),circuits=record['protocol']['dataset']['train_circuits'],
+        max_samples_per_circuit=record['protocol']['dataset'].get('max_samples_per_circuit'),
+        sampling_seed=record['protocol']['dataset'].get('sampling_seed', 17), device=record['device'],
         grid_trials=counts,op_grid_trials=op_counts,
         search_order='OP validation loss first; lock OP; downstream validation macro R2 second',
         search_seed=record['protocol']['search_seed'],formal_seeds=record['protocol']['seeds'],
@@ -220,7 +249,10 @@ def main(argv=None):
         max_concurrent_model_jobs=args.max_concurrent,smoke=record['smoke']),indent=2),flush=True)
     print('Storage:', json.dumps(record.get('storage', {'mode':'legacy_full'})), flush=True)
     if not args.dry_run:
-        Path(record['hpc_dir']).mkdir(parents=True,exist_ok=True)
+        if args.local:
+            print(f'Campaign directory: {campaign}', flush=True)
+        else:
+            Path(record['hpc_dir']).mkdir(parents=True,exist_ok=True)
         Path(record['log_dir']).mkdir(parents=True,exist_ok=True)
     submit_pin(campaign,record,args.mode,args.local,args.dry_run,args.max_concurrent,
                dict(account=args.account,partition=args.partition,cpus=args.cpus,mem=args.mem,time=args.time))

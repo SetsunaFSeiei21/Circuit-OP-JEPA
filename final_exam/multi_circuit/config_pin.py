@@ -56,7 +56,7 @@ def materialize_op_predictor_pin(config, model):
 
 
 def read_pin(path):
-    return json.loads(Path(path).read_text())
+    return json.loads(Path(path).read_text(encoding='utf-8-sig'))
 
 
 def digest_pin(value):
@@ -67,7 +67,7 @@ def atomic_pin(path, value):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + '.tmp')
-    with temporary.open('w') as stream:
+    with temporary.open('w', encoding='utf-8') as stream:
         json.dump(value, stream, indent=2, allow_nan=False)
         stream.write('\n')
         stream.flush()

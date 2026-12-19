@@ -434,7 +434,8 @@ def _read_database(path: Path, *, max_table_rows: int | None = DEFAULT_MAX_TABLE
     connection = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
     connection.row_factory = sqlite3.Row
     try:
-        connection.enable_load_extension(False)
+        if hasattr(connection, 'enable_load_extension'):
+            connection.enable_load_extension(False)
         connection.execute("PRAGMA query_only = ON")
         connection.execute("PRAGMA trusted_schema = OFF")
         connection.execute("BEGIN")

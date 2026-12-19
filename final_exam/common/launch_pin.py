@@ -32,15 +32,16 @@ def utc_now():
 def save_json(path, value):
     """Update this launcher's metadata atomically after reserving its new directory."""
     temporary = path.with_name(path.stem + "_tmp_pin" + path.suffix)
-    temporary.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n")
+    temporary.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     temporary.replace(path)
 
 
 def new_run_paths(run_id):
-    paths = {name: (TASK_ROOT / (name + "_pin") / run_id).resolve()
+    from final_exam.common.local_pin import output_path_pin
+    paths = {name: output_path_pin(TASK_ROOT / (name + "_pin") / run_id)
              for name in ("results", "logs", "hpc_logs")}
     for name, path in paths.items():
-        if not path.is_relative_to(TASK_ROOT.resolve()):
+        if not path.is_relative_to(output_path_pin(TASK_ROOT)):
             raise ValueError(f"{name} directory must remain under {TASK_ROOT}")
     # Slurm's output directory is created before submission. Training and logs
     # are claimed here and must be fresh even when an old directory is empty.
@@ -57,6 +58,7 @@ def run_logged(command, log, lock):
     log.flush()
     process = subprocess.Popen(
         list(map(str, command)), cwd=PROJECT_ROOT, stdout=subprocess.PIPE,
+        env={**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"},
         stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", bufsize=1,
     )
 
@@ -94,19 +96,21 @@ def run_logged(command, log, lock):
         raise subprocess.CalledProcessError(return_code, command)
 
 
-def main(argv=None):
+def main(argv=None, *, local_defaults=None):
+    from final_exam.common.local_pin import apply_sampling_pin, parse_launch_pin
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--circuit", required=True, type=directory_name)
+    parser.add_argument("--circuit", required=local_defaults is None, type=directory_name)
     parser.add_argument("--raw-root", default=str(PROJECT_ROOT / "runs/raw/full_data"))
     parser.add_argument("--config", default=str(PROJECT_ROOT / "final_exam/configs/default_pin.json"))
     parser.add_argument("--run-id", type=directory_name)
-    parser.add_argument("--models", nargs="+", required=True)
+    parser.add_argument("--models", nargs="+", required=local_defaults is None)
     parser.add_argument("--seeds", nargs="+", type=int, default=[17, 29, 43])
-    parser.add_argument("--device", default="cuda")
+    parser.add_argument("--device", default="cuda", help="auto, cuda, cuda:N or cpu")
     parser.add_argument("--max-table-rows", default="none")
     parser.add_argument("--smoke", action="store_true",
-                        help="Reduce training budgets; complete raw source is still imported")
-    args = parser.parse_args(argv)
+                        help="Reduce training budgets (train_local_pin.py also caps the input at 100 samples)")
+    parser.add_argument("--dry-run", action="store_true", help="Preview settings without reading the raw database")
+    args = parse_launch_pin(parser, argv, local_defaults)
 
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     run_id = args.run_id or f"{args.circuit}_{stamp}_{uuid.uuid4().hex[:8]}_pin"
@@ -115,10 +119,21 @@ def main(argv=None):
     try:
         paths = new_run_paths(run_id)
         config_source = Path(args.config).expanduser().resolve()
-        config = json.loads(config_source.read_text())
+        config = json.loads(config_source.read_text(encoding="utf-8-sig"))
         if not isinstance(config, dict):
             raise ValueError("Configuration must be a JSON object")
         config.setdefault("dataset", {}).update(train_circuits=[args.circuit], ood_circuits=[])
+        cap, sample_seed = apply_sampling_pin(config["dataset"], args.samples, args.sampling_seed,
+                                              args.smoke and local_defaults is not None)
+        if args.dry_run:
+            from final_exam.run_pin import MODEL_NAMES_PIN
+            if not args.models or len(set(args.models)) != len(args.models) or set(args.models) - set(MODEL_NAMES_PIN):
+                raise ValueError("Select distinct valid PIN models")
+            print(json.dumps(dict(circuit=args.circuit, models=args.models, seeds=args.seeds,
+                                  max_samples_per_circuit=cap, sampling_seed=sample_seed,
+                                  device=args.device, smoke=args.smoke, raw_root=str(args.raw_root),
+                                  config=str(config_source)), indent=2))
+            return
         from device_jepa.cli import _max_table_rows
         from scripts.run.run_raw_comparison import source_identity
         from final_exam.run_pin import validate_request_pin
@@ -151,6 +166,7 @@ def main(argv=None):
     record = dict(
         run_id=run_id, task="single_circuit_pin", circuit=circuit, status="initializing",
         started_at=utc_now(), source_samples=count, raw_source=str(source),
+        max_samples_per_circuit=cap, sampling_seed=sample_seed, selected_samples=min(count, cap or count),
         configuration_source=str(config_source), effective_config=str(config_path),
         models=models, seeds=args.seeds, device=args.device, smoke=args.smoke,
         slurm_job_id=os.environ.get("SLURM_JOB_ID"),
@@ -164,11 +180,14 @@ def main(argv=None):
     try:
         save_json(config_path, config)
         save_json(record_path, record)
-        with (log_directory / "launch_pin.log").open("x", buffering=1) as log:
+        with (log_directory / "launch_pin.log").open("x", buffering=1, encoding="utf-8") as log:
             lock = threading.Lock()
             log.write(f"Run {run_id} | job {record['slurm_job_id']} | circuit {circuit}\n")
-            print(f"Run {run_id}\nHPC logs: {paths['hpc_logs']}\n"
-                  f"Experiment logs: {log_directory}\nResults: {output}", flush=True)
+            print(f"Sample budget: {record['selected_samples']}/{count} | sampling seed: {sample_seed}", flush=True)
+            print(f"Run {run_id}", flush=True)
+            if local_defaults is None:
+                print(f"HPC logs: {paths['hpc_logs']}", flush=True)
+            print(f"Experiment logs: {log_directory}\nResults: {output}", flush=True)
             record["status"] = "importing"
             save_json(record_path, record)
             run_logged([
@@ -187,7 +206,7 @@ def main(argv=None):
             if args.smoke:
                 command.append("--smoke")
             run_logged(command, log, lock)
-            completion = json.loads((training_output / "run_pin.json").read_text())
+            completion = json.loads((training_output / "run_pin.json").read_text(encoding="utf-8"))
             if completion.get("status") != "complete" or not (training_output / "summary_pin.xlsx").is_file():
                 raise ValueError("Runner did not produce a complete experiment and summary_pin.xlsx")
             record.update(status="complete", finished_at=utc_now(), exit_code=0)
@@ -198,7 +217,7 @@ def main(argv=None):
         record.update(status="failed", finished_at=utc_now(), exit_code=code,
                       failure_type=type(error).__name__, failure_message=str(error))
         save_json(record_path, record)
-        with (log_directory / "launch_pin.log").open("a") as log:
+        with (log_directory / "launch_pin.log").open("a", encoding="utf-8") as log:
             traceback.print_exc(file=log)
         raise
     return output

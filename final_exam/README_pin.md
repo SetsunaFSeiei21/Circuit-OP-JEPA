@@ -1,5 +1,7 @@
 # final_exam 端口级第一阶段
 
+**[Windows 本地快速实验](docs/windows_local_pin.md)** 支持用 Python 单跑、逐电路搜索和多电路联合搜索。用 `--samples 1000` 限制每个电路的样本数，或用 `--samples all` 读取全部样本。
+
 **[ACCFormer v2、v3、v4](docs/accformer_lasd_pin.md)** 将 LASD 应用于全部 ACCFormer Encoder 层，保留指标查询 Decoder。两套归一化版本均直接预测性能，无需 OP 预训练。
 
 **[LASD v15](docs/lasd_v15_pin.md)** 沿用 v10 的 OP 预测器和打分器。下游 Decoder 只接收逐头加权和，反向通过直通估计把梯度传给最后一层 PE。

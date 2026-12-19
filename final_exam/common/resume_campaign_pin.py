@@ -2,11 +2,9 @@
 """Manually resubmit an immutable search campaign with explicit Slurm resources."""
 import argparse
 from contextlib import contextmanager
-import fcntl
 import json
 import os
 from pathlib import Path
-import pwd
 import re
 import subprocess
 import sys
@@ -16,6 +14,8 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+
+from final_exam.common.file_lock_pin import exclusive_lock_pin
 
 
 def select_indices_pin(indices, count):
@@ -44,20 +44,18 @@ def array_spec_pin(indices, count, max_concurrent):
 def submission_lock_pin(campaign):
     """Serialize manual resumes; keep the inode so other processes share it."""
     path = Path(campaign) / 'resume_submission_pin.lock'
-    with path.open('a') as stream:
-        try:
-            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+    with exclusive_lock_pin(path, blocking=False) as acquired:
+        if not acquired:
             raise RuntimeError(f'Another resume submission is in progress: {path}') from None
-        try:
-            yield
-        finally:
-            fcntl.flock(stream, fcntl.LOCK_UN)
+        yield
 
 
 def assert_no_active_jobs_pin(campaign):
     """Refuse duplicate work, including pending and completing campaign jobs."""
     campaign = Path(campaign).resolve()
+    if os.name == 'nt':
+        raise RuntimeError('Slurm resubmission requires a cluster login node')
+    import pwd
     username = pwd.getpwuid(os.getuid()).pw_name
     command = ['squeue', '--noheader', '--array', '--user', username, '--format=%i|%Z']
     try:

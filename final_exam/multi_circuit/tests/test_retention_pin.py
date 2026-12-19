@@ -1,10 +1,10 @@
 """Completed-task retention never removes continuation or reporting evidence."""
-import fcntl
 import json
 from pathlib import Path
 import tempfile
 import unittest
 
+from final_exam.common.file_lock_pin import exclusive_lock_pin
 from final_exam.multi_circuit.retention_pin import compact_completed_task_pin
 
 
@@ -92,8 +92,7 @@ class TestRetentionPin(unittest.TestCase):
             self.assertTrue((self.output / 'seed_11_pin/stages_pin/mlp_pin/last_pin.pt').is_file())
         self.status['status'] = 'complete'
         self.write_status()
-        with (self.root / 'task_pin.lock').open('a') as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with exclusive_lock_pin(self.root / 'task_pin.lock'):
             audit = compact_completed_task_pin(self.campaign, self.root)
             self.assertEqual(audit['reason'], 'busy')
         self.assertTrue((self.directory / 'train_x_pin.npy').is_file())

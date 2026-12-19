@@ -1355,7 +1355,11 @@ def export_results_pin(source, output=None, *, overwrite=False, allow_incomplete
             os.replace(prepared, output)
         else:
             try:
-                os.link(prepared, output)
+                # Windows rename is atomic and refuses to replace an existing file.
+                if os.name == 'nt':
+                    os.rename(prepared, output)
+                else:
+                    os.link(prepared, output)
             except FileExistsError as exc:
                 raise ValueError(f'Excel output already exists: {output}') from exc
     return output

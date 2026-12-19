@@ -4,13 +4,13 @@ The final models for formal seeds, predictions, reports and training histories
 remain available.  Search callers may discard a losing trial's final weights:
 formal seeds are trained afresh and never start from those search weights.
 """
-import fcntl
 import json
 import os
 from pathlib import Path
 import re
 import time
 
+from final_exam.common.file_lock_pin import exclusive_lock_pin
 from final_exam.multi_circuit.config_pin import atomic_pin
 
 
@@ -82,14 +82,10 @@ def compact_completed_task_pin(campaign, task_root, *, keep_final=True):
     if not status_path.is_file():
         return dict(action='skipped', reason='no_status')
     lock_path = _inside(root / 'task_pin.lock', root)
-    flags = os.O_WRONLY | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0)
-    descriptor = os.open(lock_path, flags, 0o600)
-    with os.fdopen(descriptor, 'a') as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+    with exclusive_lock_pin(lock_path, blocking=False, mode=0o600) as acquired:
+        if not acquired:
             return dict(action='skipped', reason='busy')
-        status = json.loads(status_path.read_text())
+        status = json.loads(status_path.read_text(encoding='utf-8'))
         if status.get('status') != 'complete':
             return dict(action='skipped', reason='not_complete')
         if status.get('split') not in ('val', 'test'):
@@ -112,7 +108,7 @@ def compact_completed_task_pin(campaign, task_root, *, keep_final=True):
         if (not report_path.is_file() or not predictions_path.is_file()
                 or predictions_path.stat().st_size == 0):
             raise ValueError('Completed task has missing report/prediction artifacts; refusing retention')
-        report = json.loads(report_path.read_text())
+        report = json.loads(report_path.read_text(encoding='utf-8'))
         if not isinstance(report, dict) or report.get('split') != status['split']:
             raise ValueError('Completed task report has the wrong split')
         if report.get('predictions_file') != predictions_path.name:
@@ -148,7 +144,9 @@ def compact_completed_task_pin(campaign, task_root, *, keep_final=True):
             path.unlink()
             logical_bytes += stat.st_size
             if stat.st_nlink == 1:
-                released_bytes += stat.st_blocks * 512
+                # Windows stat lacks allocated blocks. Its logical length is
+                # the best stdlib estimate for an unlinked last reference.
+                released_bytes += stat.st_blocks * 512 if hasattr(stat, 'st_blocks') else stat.st_size
             removed.append(str(path.relative_to(root)))
 
         previous = status.get('retention', {})
@@ -180,14 +178,11 @@ def compact_completed_op_task_pin(campaign, task_root, *, keep_checkpoint=True):
     if root == campaign or not root.is_dir():
         raise ValueError('Retention requires an existing OP task directory')
     state_path = _inside(root/'status_pin.json', root)
-    flags = os.O_WRONLY | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0)
-    descriptor = os.open(_inside(root/'task_pin.lock', root), flags, 0o600)
-    with os.fdopen(descriptor, 'a') as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+    lock_path = _inside(root/'task_pin.lock', root)
+    with exclusive_lock_pin(lock_path, blocking=False, mode=0o600) as acquired:
+        if not acquired:
             return dict(action='skipped', reason='busy')
-        state = json.loads(state_path.read_text())
+        state = json.loads(state_path.read_text(encoding='utf-8'))
         if state.get('status') != 'complete':
             return dict(action='skipped', reason='not_complete')
         if state.get('task_kind') != 'op_pretraining' or state.get('split') != 'val':

@@ -90,6 +90,17 @@ def test_two_campaigns_share_one_compressed_inode_and_survive_cache_removal(tmp_
     assert load_dataset(first) == load_dataset(second) == data
 
 
+def test_windows_volume_without_hardlinks_copies_data(tmp_path):
+    source, target = tmp_path / '源', tmp_path / '本地'
+    source.write_bytes(b'compressed')
+    error = OSError(errno.EINVAL, 'unsupported')
+    error.winerror = 50
+    with patch('os.link', side_effect=error):
+        assert _link_or_copy(source, target) == 'unsupported_link_copy'
+    assert target.read_bytes() == source.read_bytes()
+    assert not list(tmp_path.glob('.data_link_*'))
+
+
 def test_raw_content_sampling_order_and_import_code_invalidate_cache_key(tmp_path):
     _, _, cfg, record = setup(tmp_path)
     record['canonical_data'] = None

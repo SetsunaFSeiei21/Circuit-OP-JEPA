@@ -6,7 +6,6 @@ the cache name cannot invalidate an existing experiment. No raw database or
 previous campaign artifact is modified. This module needs only the stdlib.
 """
 import errno
-import fcntl
 import gzip
 import hashlib
 import json
@@ -16,6 +15,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+
+from final_exam.common.file_lock_pin import exclusive_lock_pin
 
 
 FORMAT = 'multi_circuit_canonical_cache_pin_v1'
@@ -131,12 +132,15 @@ def _link_or_copy(source, target):
             os.link(source, name)
             mode = 'hardlink'
         except OSError as error:
-            if error.errno != errno.EXDEV:
+            if error.errno == errno.EXDEV or getattr(error, 'winerror', None) == 17:
+                mode = 'cross_filesystem_copy'
+            elif getattr(error, 'winerror', None) in (1, 50, 1142):
+                # Unsupported operation or too many links on a Windows volume.
+                mode = 'unsupported_link_copy'
+            else:
                 raise
-            # Explicitly record the extra copy: hard links cannot span mounts.
-            print('Canonical cache is on another filesystem; storing one compressed campaign copy', flush=True)
+            print('Canonical cache: hardlink unavailable, storing a compressed campaign copy', flush=True)
             shutil.copyfile(source, name)
-            mode = 'cross_filesystem_copy'
         os.replace(name, target)
         return mode
     finally:
@@ -169,12 +173,11 @@ def ensure_canonical_data_pin(campaign, record, cfg, *, builder=None):
     cached = entry / 'data_pin.json.gz'
     ready = entry / 'ready_pin.json'
     target = destination_dir / 'data_pin.json.gz'
-    with (entry / 'build_pin.lock').open('a') as lock:
-        print(f'Canonical cache: waiting for/checking entry {key[:12]}', flush=True)
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    print(f'Canonical cache: waiting for/checking entry {key[:12]}', flush=True)
+    with exclusive_lock_pin(entry / 'build_pin.lock'):
         built = False
         if ready.is_file():
-            metadata = json.loads(ready.read_text())
+            metadata = json.loads(ready.read_text(encoding='utf-8'))
             if metadata.get('identity') != identity:
                 raise ValueError(f'Canonical cache identity mismatch: {entry}')
             if not cached.is_file() or _file_digest(cached) != metadata.get('artifact'):
@@ -197,9 +200,12 @@ def ensure_canonical_data_pin(campaign, record, cfg, *, builder=None):
                 if source_identity_pin(record, cfg) != identity:
                     raise RuntimeError('Raw/canonical source changed during import; cache was not published')
                 artifact = _file_digest(temporary)
-                temporary.chmod(0o444)
-                with temporary.open('rb') as stream:
+                # Windows _commit needs write access, and its read-only flag
+                # prevents even unlinking a completed cache entry.
+                with temporary.open('r+b') as stream:
                     os.fsync(stream.fileno())
+                if os.name != 'nt':
+                    temporary.chmod(0o444)
                 temporary.replace(cached)
                 metadata = dict(format=FORMAT, key=key, identity=identity, artifact=artifact)
                 _atomic_json(ready, metadata)
